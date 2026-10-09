@@ -129,7 +129,7 @@ export const deleteCompanyByName = async (req, res) => {
 // Get all TestAutoTransformerCompany
 export const getAllCompanyData = async (req, res) => {
   try {
-    const companies = await TestAutoTransformerCompany.find();
+    const companies = await TestAutoTransformerCompany.find().sort({ createdAt: -1 });
     res.json(companies);
   } catch (error) {
     console.error("Error fetching test companies:", error.message);

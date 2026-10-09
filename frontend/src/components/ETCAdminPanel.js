@@ -2984,6 +2984,7 @@ const ETCAdminPanel = ({
 
   const [expandedStages, setExpandedStages] = useState({});
   const [isDownloading, setIsDownloading] = useState(false);
+  const [isDownloadingUnloading, setIsDownloadingUnloading] = useState(false);
 
   const toggleStageExpansion = (stageKey) => {
     setExpandedStages((prev) => ({
@@ -3045,6 +3046,55 @@ const ETCAdminPanel = ({
     } finally {
       // Hide loading UI
       setIsDownloading(false);
+    }
+  };
+
+  // Downloads ONLY the Stage 0 Unloading Checklist.
+  // Stage 0 is excluded from handleDownloadAllForms above, so the two
+  // downloads are complementary rather than overlapping.
+  const handleDownloadUnloadingChecklist = async () => {
+    try {
+      setIsDownloadingUnloading(true);
+
+      const downloadStage0ApiMap = {
+        "Auto Transformer":                       "/api/autoData/download-stage0",
+        "Traction Transformer":                   "/api/tractionData/download-stage0",
+        "V Connected 63 MVA Transformer":         "/api/vconnectData/download-stage0",
+        "Testing Auto Transformer":               "/api/test_autoData/download-stage0",
+        "Testing Traction Transformer":           "/api/test_tractionData/download-stage0",
+        "Testing V Connected 63 MVA Transformer": "/api/test_vconnectData/download-stage0",
+      };
+      const downloadRoute =
+        downloadStage0ApiMap[selectedDepartment?.name] || "/api/autoData/download-stage0";
+
+      const response = await axios.post(
+        `${BACKEND_API_BASE_URL}${downloadRoute}`,
+        {
+          projectName: selectedProjectForReview?.name,
+          companyName: selectedProjectForReview?.companyName,
+        },
+        { responseType: "blob" }
+      );
+
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute(
+        "download",
+        `${selectedProjectForReview?.name || "project"}_unloading_checklist.pdf`
+      );
+      document.body.appendChild(link);
+      link.click();
+
+      showNotification("Unloading Checklist downloaded successfully as PDF!", "success");
+    } catch (error) {
+      console.error("Error downloading the Unloading Checklist PDF", error);
+      showNotification(
+        "Failed to download Unloading Checklist. Please try again.",
+        "error"
+      );
+    } finally {
+      setIsDownloadingUnloading(false);
     }
   };
 
@@ -3320,6 +3370,7 @@ const ETCAdminPanel = ({
               <div className="header-actions">
                 <button
                   onClick={handleDownloadAllForms}
+                  disabled={isDownloading || isDownloadingUnloading}
                   className="download-all-btn"
                   style={{
                     background:
@@ -3330,7 +3381,38 @@ const ETCAdminPanel = ({
                     borderRadius: "8px",
                     fontSize: "0.9rem",
                     fontWeight: "600",
-                    cursor: "pointer",
+                    cursor:
+                      isDownloading || isDownloadingUnloading
+                        ? "not-allowed"
+                        : "pointer",
+                    opacity: isDownloading || isDownloadingUnloading ? 0.6 : 1,
+                    transition: "all 0.3s ease",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    marginRight: "12px",
+                  }}
+                >
+                  📥 Download All Forms & Stages
+                </button>
+                <button
+                  onClick={handleDownloadUnloadingChecklist}
+                  disabled={isDownloading || isDownloadingUnloading}
+                  className="download-unloading-btn"
+                  style={{
+                    background:
+                      "linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%)",
+                    color: "white",
+                    border: "none",
+                    padding: "12px 24px",
+                    borderRadius: "8px",
+                    fontSize: "0.9rem",
+                    fontWeight: "600",
+                    cursor:
+                      isDownloading || isDownloadingUnloading
+                        ? "not-allowed"
+                        : "pointer",
+                    opacity: isDownloading || isDownloadingUnloading ? 0.6 : 1,
                     transition: "all 0.3s ease",
                     display: "flex",
                     alignItems: "center",
@@ -3338,7 +3420,7 @@ const ETCAdminPanel = ({
                     marginRight: "16px",
                   }}
                 >
-                  📥 Download All Forms & Stages
+                  📥 Download Unloading Checklist
                 </button>
                 <button onClick={handleBackFromReview} className="back-btn">
                   ← Back to Companies
@@ -3576,7 +3658,9 @@ const ETCAdminPanel = ({
             )}
 
             <div className="Companys-grid">
-              {Companys.map((Company) => {
+              {[...Companys]
+                .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+                .map((Company) => {
                 const CompanyCompanies = getCompanyCompanies(Company.id);
 
                 return (
@@ -3720,7 +3804,9 @@ const ETCAdminPanel = ({
                   create one.
                 </p>
               ) : (
-                selectedMainCompany.companyProjects.map((Project, index) =>
+                [...selectedMainCompany.companyProjects]
+                  .sort((a, b) => (b.id || 0) - (a.id || 0))
+                  .map((Project, index) =>
                   selectedDepartment?.name?.startsWith("Testing ")
                     ? renderTestingProjectCard(Project, index)
                     : (
@@ -4238,7 +4324,7 @@ const ETCAdminPanel = ({
       )}
 
       {/* Loading Modal for PDF Download */}
-      {isDownloading && (
+      {(isDownloading || isDownloadingUnloading) && (
         <div className="modal-overlay" style={{ zIndex: 9999 }}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
@@ -4255,7 +4341,11 @@ const ETCAdminPanel = ({
                     animation: "spin 1s linear infinite",
                   }}
                 ></div>
-                <h3 style={{ margin: 0, color: "#374151" }}>Generating PDF...</h3>
+                <h3 style={{ margin: 0, color: "#374151" }}>
+                  {isDownloadingUnloading
+                    ? "Generating Unloading Checklist..."
+                    : "Generating PDF..."}
+                </h3>
               </div>
             </div>
             <div style={{ textAlign: "center", padding: "20px 0" }}>
@@ -4263,7 +4353,7 @@ const ETCAdminPanel = ({
                 Please wait while we generate your PDF document.
               </p>
               <p style={{ fontSize: "0.9rem", color: "#9ca3af", margin: "5px 0" }}>
-                This may take a few moments depending on the number of forms and images.
+                This may take a few moments depending on the number of forms.
               </p>
             </div>
           </div>

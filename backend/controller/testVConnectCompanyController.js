@@ -94,7 +94,7 @@ export const deleteCompanyByName = async (req, res) => {
 
 export const getAllCompanyData = async (req, res) => {
   try {
-    const companies = await TestVConnectCompany.find();
+    const companies = await TestVConnectCompany.find().sort({ createdAt: -1 });
     res.json(companies);
   } catch (error) {
     console.error("Error fetching test vconnect companies:", error.message);

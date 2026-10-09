@@ -1,0 +1,260 @@
+/* ==========================================================================
+   pdf-print.css — PRINT-ONLY overrides for generated PDF reports
+   ==========================================================================
+
+   PURPOSE
+   This file is injected AFTER form-styles.css in the PDF HTML templates so it
+   overrides the screen styles on equal specificity (later rule wins).
+
+   DO NOT import this into the React app. The web UI must keep using
+   form-styles.css unchanged — the customer explicitly wants the on-screen
+   form layout preserved. This file only compacts the geometry for A4 paper
+   while keeping the same visual language (borders, blue headers, hierarchy).
+
+   LAYOUT CONTRACT
+   - A new page starts at each STAGE boundary (.stage-start).
+   - Forms within a stage flow continuously, 2-4 per page.
+   - A table MAY split across pages; when it does, its <thead> repeats
+     automatically and the split always lands between rows, never mid-row.
+   ========================================================================== */
+
+/* --- 1. Page geometry -----------------------------------------------------
+   Single source of truth for margins. Requires preferCSSPageSize: true and
+   NO margin option passed to Puppeteer's page.pdf(). */
+@page {
+  size: A4;
+  margin: 10mm 8mm;
+}
+
+/* --- 2. Base typography at print scale ---------------------------------- */
+body {
+  background: white !important;
+  font-size: 8.5pt;
+  line-height: 1.25;
+}
+
+/* --- 3. Page-break strategy --------------------------------------------- */
+
+/* Forms flow continuously. This OVERRIDES the inline
+   `.content-page { page-break-before: always }` rule, which was forcing every
+   single form onto its own sheet (the biggest cause of paper waste). */
+.content-page {
+  page-break-before: auto;
+  padding: 0 0 6px;
+}
+
+/* ...except at a stage boundary, which always starts a fresh page. */
+.content-page.stage-start {
+  page-break-before: always;
+}
+
+/* The very first stage must not emit a leading blank page. */
+.content-page.stage-start:first-child {
+  page-break-before: auto;
+}
+
+/* --- 4. Table splitting ------------------------------------------------- */
+
+/* Allow tables to split. form-styles.css and the inline template both set
+   `page-break-inside: avoid` on .form-table, which made an oversized table
+   jump wholesale to the next page and leave the bottom of the previous page
+   blank — costing MORE paper, not less. */
+.form-table,
+table {
+  page-break-inside: auto;
+  break-inside: auto;
+}
+
+/* When a table does split, repeat its header on each continuation page.
+   This is the native print mechanism — no JS or manual pagination needed. */
+thead {
+  display: table-header-group;
+}
+
+tfoot {
+  display: table-footer-group;
+}
+
+/* Never split an individual row in half — the break lands between rows. */
+tr {
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+/* Don't strand a header row or a form title at the bottom of a page with its
+   content starting on the next one. */
+thead,
+h2,
+h3,
+h4 {
+  page-break-after: avoid;
+  break-after: avoid;
+}
+
+/* --- 5. Compact spacing -------------------------------------------------
+   Same borders and structure, ~60% less vertical space. */
+.form-table {
+  margin: 6px 0;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 8.5pt;
+}
+
+.form-table th {
+  padding: 4px 6px;
+  font-size: 8.5pt;
+  letter-spacing: 0;
+  /* Flat fill instead of a gradient: prints evenly and uses less toner,
+     while looking the same as the on-screen blue header. */
+  background: #3182ce !important;
+  border: 1px solid #2b77cb;
+}
+
+.form-table td {
+  padding: 3px 6px;
+  border: 1px solid #cbd5e0;
+  line-height: 1.2;
+}
+
+.form-table tr:nth-child(even) {
+  background: #f8fafc;
+}
+
+.company-header {
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border-radius: 0;
+  box-shadow: none;
+  border: 1px solid #cbd5e0;
+}
+
+.company-header h2 {
+  font-size: 10pt;
+  margin-bottom: 2px;
+  letter-spacing: 0;
+}
+
+.company-header h3 {
+  font-size: 9pt;
+}
+
+.form-container {
+  margin-bottom: 8px;
+  box-shadow: none;
+  background: white !important;
+}
+
+.form-content {
+  padding: 0;
+  box-shadow: none;
+  border: none;
+  border-radius: 0;
+  background: white !important;
+  margin-bottom: 0;
+}
+
+.form-stage-container {
+  padding: 0;
+  background: white !important;
+  min-height: 0;
+}
+
+/* --- 6. Letterhead ------------------------------------------------------
+   Printed once per stage (on .stage-start) rather than once per form. */
+.page-header {
+  margin-bottom: 6px;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+.page-header img {
+  max-height: 60px;
+  width: auto;
+  object-fit: contain;
+}
+
+/* --- 7. Signatures ----------------------------------------------------- */
+.signature-section {
+  margin: 8px 0;
+  padding: 6px;
+  gap: 10px;
+  border-radius: 0;
+  border: 1px solid #cbd5e0;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+.signature-box {
+  padding: 6px;
+  border-radius: 0;
+  box-shadow: none;
+  border: 1px solid #cbd5e0;
+}
+
+.signature-box label {
+  font-size: 8.5pt;
+  margin-bottom: 4px;
+  letter-spacing: 0;
+}
+
+.signature-box p {
+  margin: 1px 0;
+  font-size: 8pt;
+}
+
+/* --- 8. Strip interactive / screen-only chrome ------------------------- */
+.form-header,
+.form-actions,
+.back-btn,
+.prev-btn,
+.submit-btn,
+.clear-signature-btn,
+.upload-options,
+.camera-btn,
+.gallery-btn,
+.bulk-btn,
+input[type="file"] {
+  display: none !important;
+}
+
+/* No animations or hover transforms in a static document. */
+* {
+  animation: none !important;
+  transition: none !important;
+  transform: none !important;
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+}
+
+/* --- 9. Photos ---------------------------------------------------------
+   Photos are currently EXCLUDED from generated PDFs — they were the main
+   cause of slow generation (full-resolution images fetched over HTTPS while
+   Puppeteer blocked on networkidle0) and of excess page count.
+
+   NOTE: form-styles.css already hides .photo-upload-section under
+   @media print, so photos were silently missing from every PDF anyway.
+   Suppression is now explicit and intentional.
+
+   TO RE-ENABLE LATER: set INCLUDE_PHOTOS_IN_PDF = true in the generator and
+   delete this block. The compact grid rules below are ready for that. */
+.photo-upload-section {
+  display: none !important;
+}
+
+/* Ready for when photos are re-enabled (see note above). */
+.photo-upload-grid {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.photo-upload-item {
+  padding: 4px;
+  border-radius: 0;
+  box-shadow: none;
+  border: 1px solid #cbd5e0;
+}
+
+.photo-upload-item img {
+  max-height: 90px;
+  max-width: 100%;
+}

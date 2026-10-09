@@ -6,6 +6,73 @@ import PDFDocument from "pdfkit"
 import puppeteer from "puppeteer"
 import { generateHTMLTemplate, generateStage0HTMLTemplate } from "../utils/pdfTractionTemplateGenerator.js"
 
+// Puppeteer launch options — this exact configuration is known to work on the
+// production VPS. BOTH PDF routes (generatePDF and generateStage0PDF) must use
+// it; generateStage0PDF previously had its own slimmed-down copy without
+// executablePath, which is why /download-stage0 failed to launch Chrome.
+//
+// DO NOT remove '--single-process' or '--no-zygote'. They keep Chrome in a
+// single process, which this server's memory limits require. Removing them
+// causes "Failed to launch the browser process" / "Navigation timeout".
+const PDF_LAUNCH_OPTIONS = {
+  headless: true,
+  executablePath: '/usr/bin/google-chrome-stable',
+  args: [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--disable-extensions',
+    '--disable-web-security',
+    '--no-first-run',
+    '--disable-features=VizDisplayCompositor',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--disable-ipc-flooding-protection',
+    '--disable-background-networking',
+    '--disable-default-apps',
+    '--disable-sync',
+    '--disable-translate',
+    '--hide-scrollbars',
+    '--metrics-recording-only',
+    '--mute-audio',
+    '--no-default-browser-check',
+    '--no-pings',
+    '--password-store=basic',
+    '--use-mock-keychain',
+    '--disable-blink-features=AutomationControlled',
+    // Memory optimization flags — required for this server's memory limits
+    '--memory-pressure-off',
+    '--max_old_space_size=256',
+    '--disable-background-mode',
+    '--disable-plugins',
+    '--disable-plugins-discovery',
+    '--disable-preconnect',
+    '--disable-prefetch',
+    '--no-zygote',
+    '--single-process'
+  ],
+  timeout: 30000,
+  ignoreDefaultArgs: ['--disable-extensions'],
+  handleSIGINT: false,
+  handleSIGTERM: false,
+  handleSIGHUP: false
+};
+
+// PDF output options — also shared by both routes.
+const PDF_RENDER_OPTIONS = {
+  format: 'A4',
+  printBackground: true,
+  margin: {
+    top: '20px',
+    right: '20px',
+    bottom: '20px',
+    left: '20px'
+  },
+  preferCSSPageSize: false
+};
+
 // Setup multer storage
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, "uploads/"), // save into /uploads folder
@@ -283,102 +350,42 @@ export const generatePDF = async (req, res) => {
     const html = generateHTMLTemplate(completeData, projectName, companyName);
     console.log("HTML template generated successfully");
 
-    // Launch Puppeteer with configuration for Render.com
     console.log("Launching Puppeteer browser...");
-    
-    let launchOptions = {
-      headless: true,
-      executablePath: '/usr/bin/google-chrome-stable',
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-        '--disable-extensions',
-        '--disable-web-security',
-        '--no-first-run',
-        '--disable-features=VizDisplayCompositor',
-        '--disable-background-timer-throttling',
-        '--disable-backgrounding-occluded-windows',
-        '--disable-renderer-backgrounding',
-        '--disable-ipc-flooding-protection',
-        '--disable-background-networking',
-        '--disable-default-apps',
-        '--disable-sync',
-        '--disable-translate',
-        '--hide-scrollbars',
-        '--metrics-recording-only',
-        '--mute-audio',
-        '--no-default-browser-check',
-        '--no-pings',
-        '--password-store=basic',
-        '--use-mock-keychain',
-        '--disable-blink-features=AutomationControlled',
-        // Memory optimization flags for Render's 512MB limit
-        '--memory-pressure-off',
-        '--max_old_space_size=256',
-        '--disable-background-mode',
-        '--disable-plugins',
-        '--disable-plugins-discovery',
-        '--disable-preconnect',
-        '--disable-prefetch',
-        '--no-zygote',
-        '--single-process'
-      ],
-      timeout: 30000,
-      ignoreDefaultArgs: ['--disable-extensions'],
-      handleSIGINT: false,
-      handleSIGTERM: false,
-      handleSIGHUP: false
-    };
 
-    // Let Puppeteer handle Chrome detection automatically
-    console.log("✅ Using Puppeteer's automatic Chrome detection");
-    // Don't set executablePath - let Puppeteer find its downloaded Chrome
-    
-    console.log("Launching browser with options:", { 
-      executablePath: 'default (Puppeteer auto-detect)',
-      headless: launchOptions.headless 
-    });
-    
-    const browser = await puppeteer.launch(launchOptions);
+    // browser is declared outside the try so `finally` can always close it.
+    // Without this, a failed render leaks a live Chrome process that holds its
+    // memory forever, making each subsequent attempt more likely to fail.
+    let browser;
+    try {
+      browser = await puppeteer.launch(PDF_LAUNCH_OPTIONS);
 
-    const page = await browser.newPage();
-    console.log("Browser page created");
-    
-    // Set content and wait for resources to load
-    console.log("Setting HTML content...");
-    await page.setContent(html, { 
-      waitUntil: 'networkidle0',
-      timeout: 30000 
-    });
-    console.log("HTML content loaded");
+      const page = await browser.newPage();
+      console.log("Browser page created");
 
-    // Generate PDF with styling preserved
-    console.log("Generating PDF...");
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: {
-        top: '20px',
-        right: '20px',
-        bottom: '20px',
-        left: '20px'
-      },
-      preferCSSPageSize: false
-    });
+      console.log("Setting HTML content...");
+      await page.setContent(html, {
+        waitUntil: 'networkidle0',
+        timeout: 30000
+      });
+      console.log("HTML content loaded");
 
-    console.log("PDF generated successfully");
-    await browser.close();
-    console.log("Browser closed");
+      console.log("Generating PDF...");
+      const pdfBuffer = await page.pdf(PDF_RENDER_OPTIONS);
+      console.log("PDF generated successfully");
 
-    // Send PDF to client
-    const filename = `${projectName}_complete_report_${new Date().toISOString().split("T")[0]}.pdf`;
-    res.setHeader("Content-disposition", `attachment; filename="${filename}"`);
-    res.setHeader("Content-type", "application/pdf");
-    console.log("Sending PDF to client...");
-    res.send(pdfBuffer);
-    console.log("PDF sent successfully");
+      // Send PDF to client
+      const filename = `${projectName}_complete_report_${new Date().toISOString().split("T")[0]}.pdf`;
+      res.setHeader("Content-disposition", `attachment; filename="${filename}"`);
+      res.setHeader("Content-type", "application/pdf");
+      console.log("Sending PDF to client...");
+      res.send(pdfBuffer);
+      console.log("PDF sent successfully");
+    } finally {
+      if (browser) {
+        await browser.close().catch(() => {});
+        console.log("Browser closed");
+      }
+    }
 
   } catch (err) {
     console.error("Error generating PDF:", err);
@@ -409,26 +416,21 @@ export const generateStage0PDF = async (req, res) => {
     const stage0Data = document?.TractionData?.stage0 || {};
     const html = generateStage0HTMLTemplate(stage0Data, projectName, companyName);
 
-    const launchOptions = {
-      headless: true,
-      args: ['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote','--single-process'],
-      timeout: 30000,
-      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false
-    };
+    // Uses the exact same proven launch + render options as generatePDF.
+    let browser;
+    try {
+      browser = await puppeteer.launch(PDF_LAUNCH_OPTIONS);
+      const page = await browser.newPage();
+      await page.setContent(html, { waitUntil: 'networkidle0', timeout: 30000 });
+      const pdfBuffer = await page.pdf(PDF_RENDER_OPTIONS);
 
-    const browser = await puppeteer.launch(launchOptions);
-    const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: 'networkidle0', timeout: 30000 });
-    const pdfBuffer = await page.pdf({
-      format: 'A4', printBackground: true,
-      margin: { top: '20px', right: '20px', bottom: '20px', left: '20px' }
-    });
-    await browser.close();
-
-    const filename = `${projectName}_unloading_checklist_${new Date().toISOString().split("T")[0]}.pdf`;
-    res.setHeader("Content-disposition", `attachment; filename="${filename}"`);
-    res.setHeader("Content-type", "application/pdf");
-    res.send(pdfBuffer);
+      const filename = `${projectName}_unloading_checklist_${new Date().toISOString().split("T")[0]}.pdf`;
+      res.setHeader("Content-disposition", `attachment; filename="${filename}"`);
+      res.setHeader("Content-type", "application/pdf");
+      res.send(pdfBuffer);
+    } finally {
+      if (browser) await browser.close().catch(() => {});
+    }
   } catch (err) {
     console.error("Error generating Stage 0 PDF:", err);
     res.status(500).json({ error: "Failed to generate PDF", details: err.message });
