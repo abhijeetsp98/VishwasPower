@@ -227,34 +227,88 @@ input[type="file"] {
 }
 
 /* --- 9. Photos ---------------------------------------------------------
-   Photos are currently EXCLUDED from generated PDFs — they were the main
-   cause of slow generation (full-resolution images fetched over HTTPS while
-   Puppeteer blocked on networkidle0) and of excess page count.
+   Photos ARE included. They are embedded as base64 data URIs generated from
+   500px-wide thumbnails (see utils/photoEmbedder.js), NOT fetched over the
+   network — that is what previously made generation slow.
 
-   NOTE: form-styles.css already hides .photo-upload-section under
-   @media print, so photos were silently missing from every PDF anyway.
-   Suppression is now explicit and intentional.
+   IMPORTANT: form-styles.css hides .photo-upload-section under @media print,
+   which is why photos never appeared in a PDF. The !important override below
+   is what actually makes them visible. Do not remove it.
 
-   TO RE-ENABLE LATER: set INCLUDE_PHOTOS_IN_PDF = true in the generator and
-   delete this block. The compact grid rules below are ready for that. */
+   EMPTY STATE: the generator emits NO .photo-upload-section at all when a
+   form has no successfully embedded photos, so there is never an empty
+   bordered box taking up space on paper. */
 .photo-upload-section {
-  display: none !important;
+  display: block !important;
+  margin: 6px 0 0;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background: none;
+  /* Keep a photo block with its form rather than orphaning it on the next
+     page, but allow a split if the block itself is taller than a page. */
+  page-break-inside: auto;
 }
 
-/* Ready for when photos are re-enabled (see note above). */
+.photo-upload-section h4 {
+  font-size: 8.5pt;
+  font-weight: 700;
+  margin: 0 0 4px;
+  padding: 0;
+  color: #2d3748;
+  page-break-after: avoid;
+}
+
+/* 3 columns at ~120px tall. A 4-col/90px grid renders each photo at roughly
+   32mm on A4 — too small to identify a component. This is the readability /
+   paper trade-off: still 3 per row, but large enough to be useful. */
 .photo-upload-grid {
-  grid-template-columns: repeat(4, 1fr);
-  gap: 5px;
+  display: grid !important;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
 }
 
 .photo-upload-item {
-  padding: 4px;
+  padding: 3px;
+  margin: 0;
   border-radius: 0;
   box-shadow: none;
   border: 1px solid #cbd5e0;
+  background: #fff;
+  /* Never split an individual photo across a page boundary. */
+  page-break-inside: avoid;
+  break-inside: avoid;
+  text-align: center;
+}
+
+.photo-upload-item label {
+  display: block;
+  font-size: 7pt;
+  font-weight: 600;
+  color: #4a5568;
+  margin: 0 0 2px;
+  letter-spacing: 0;
+  /* Long auto-generated keys must not stretch the grid column. */
+  overflow-wrap: break-word;
 }
 
 .photo-upload-item img {
-  max-height: 90px;
-  max-width: 100%;
+  display: block;
+  width: 100%;
+  height: 120px;
+  /* `cover` keeps a consistent grid without letterboxing. Thumbnails are
+     500px wide, so there is ample resolution at this size. */
+  object-fit: cover;
+  border: none;
+  border-radius: 0;
+}
+
+/* Shown only when the per-report photo cap is hit. */
+.photo-cap-note {
+  font-size: 7.5pt;
+  font-style: italic;
+  color: #718096;
+  margin: 3px 0 0;
 }

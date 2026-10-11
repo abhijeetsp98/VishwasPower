@@ -1,6 +1,11 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import {
+  prepare as preparePhotos,
+  release as releasePhotos,
+  renderPhotoBlock,
+} from "./photoRender.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,35 +27,27 @@ function formatLabel(raw) {
     .join(" ");
 }
 
-// Generate photo thumbnails
+// Photos ARE included in generated PDFs.
+//
+// Embedded as base64 data URIs built from 500px thumbnails read directly off
+// disk — NOT fetched over HTTP. The old code built an <img src> from
+// process.env.BACKEND_API_BASE_URL, which is set nowhere in this repo, so it
+// produced a bare relative URL; since Puppeteer loads this HTML via
+// setContent() (origin about:blank) every photo would have 404'd.
+// See utils/photoEmbedder.js and utils/photoRender.js.
+const INCLUDE_PHOTOS_IN_PDF = true;
+
+// Generate photo thumbnails.
+//
+// Deliberately SYNCHRONOUS — called from inside many template literals where
+// `await` is impossible. preparePhotos() embeds everything up front, so this
+// is only a cache lookup.
+//
+// Returns "" when nothing embedded, so a form with no photos renders no
+// heading and no empty bordered box — zero wasted space on paper.
 function generatePhotoThumbnails(photos, baseUrl = "") {
-  if (!photos || Object.keys(photos).length === 0) {
-    return "";
-  }
-
-  const photoItems = Object.entries(photos)
-    .map(([key, photoPath]) => {
-      const fullPath = photoPath.startsWith("http") ? photoPath : `${baseUrl}/${photoPath}`;
-      return `
-        <div class="photo-upload-item">
-          <label>${formatLabel(key)}</label>
-          <img src="${fullPath}" 
-               style="max-width: 150px; max-height: 150px; object-fit: cover; 
-                      border-radius: 8px; border: 2px solid #e2e8f0;" 
-               onerror="this.style.display='none'" />
-        </div>
-      `;
-    })
-    .join("");
-
-  return `
-    <div class="photo-upload-section" style="page-break-inside: avoid;">
-      <h4>Attached Photos</h4>
-      <div class="photo-upload-grid">
-        ${photoItems}
-      </div>
-    </div>
-  `;
+  if (!INCLUDE_PHOTOS_IN_PDF) return "";
+  return renderPhotoBlock(photos);
 }
 
 // Generate signature section
@@ -3298,13 +3295,16 @@ function generateStageContent(stageData, stageNumber, headerImage) {
   if (!stageData) return "";
 
   let content = "";
+  let isFirstFormOfStage = true;
 
   Object.entries(stageData).forEach(([formKey, formData]) => {
     if (formData && typeof formData === "object") {
-      // Add header image and page break for each form
+      // Only the FIRST form of a stage starts a new page and carries the
+      // letterhead. Subsequent forms flow continuously down the same page.
+      // See public/pdf-print.css section 3 for the .stage-start rule.
       content += `
-        <div class="content-page">
-          ${headerImage ? `
+        <div class="content-page${isFirstFormOfStage ? " stage-start" : ""}">
+          ${isFirstFormOfStage && headerImage ? `
           <div class="page-header">
             <img src="${headerImage}" alt="Header" />
             <div style="text-align:center;font-size:0.85rem;font-weight:bold;color:#333;margin-top:4px;letter-spacing:0.5px;">
@@ -3313,8 +3313,10 @@ function generateStageContent(stageData, stageNumber, headerImage) {
           </div>
           ` : ''}
           
-          <h2 style="text-align: center; color: #2d3748; margin: 20px 0;">Stage ${stageNumber === 0 ? "0 - Unloading Checklist" : stageNumber + " - " + formatLabel(formKey)}</h2>
+          <h2 style="text-align: center; color: #2d3748; margin: 6px 0;">Stage ${stageNumber === 0 ? "0 - Unloading Checklist" : stageNumber + " - " + formatLabel(formKey)}</h2>
       `;
+
+      isFirstFormOfStage = false;
 
       // Stage 0 Forms (Unloading Checklist)
       if (stageNumber === 0 && formKey === "form1") {
@@ -3422,11 +3424,28 @@ function generateStageContent(stageData, stageNumber, headerImage) {
 }
 
 // Stage 0 only HTML template generator (for Unloading Checklist download)
-export function generateStage0HTMLTemplate(stage0Data, projectName, companyName) {
+export async function generateStage0HTMLTemplate(stage0Data, projectName, companyName) {
+  // PHASE 1 — embed every photo in this stage before rendering.
+  await preparePhotos({ stage0: stage0Data });
+  try {
+    return buildStage0Html(stage0Data, projectName, companyName);
+  } finally {
+    releasePhotos();
+  }
+}
+
+function buildStage0Html(stage0Data, projectName, companyName) {
   const cssPath = path.join(__dirname, "../public/form-styles.css");
   let cssContent = "";
   try {
     if (fs.existsSync(cssPath)) cssContent = fs.readFileSync(cssPath, "utf8");
+  } catch (e) {}
+
+  // Print-only overrides, injected after form-styles.css so they win.
+  const printCssPath = path.join(__dirname, "../public/pdf-print.css");
+  let printCssContent = "";
+  try {
+    if (fs.existsSync(printCssPath)) printCssContent = fs.readFileSync(printCssPath, "utf8");
   } catch (e) {}
 
   const getImageAsBase64 = (imagePath) => {
@@ -3465,26 +3484,45 @@ export function generateStage0HTMLTemplate(stage0Data, projectName, companyName)
     .form-container { background: white !important; box-shadow: none !important; margin-bottom: 40px; }
     .page-header { width: 100%; margin-bottom: 20px; }
     .page-header img { width: 100%; height: auto; max-height: 120px; object-fit: contain; }
-    .content-page { padding: 20px; page-break-before: always; }
-    .content-page:first-child { page-break-before: auto; }
+    /* page-break-before intentionally not set — pdf-print.css owns it. */
+    .content-page { padding: 20px; }
     @media print { * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; } }
+  </style>
+
+  <!-- Print overrides. MUST come last so these rules win. -->
+  <style>
+    ${printCssContent}
   </style>
 </head>
 <body>
-  <div class="content-page">
+  <!-- The 3 unloading forms flow continuously; the letterhead is printed once.
+       Tables may split across pages with their header row repeating. -->
+  <div class="content-page stage-start">
     ${headerHtml}
-    <h2 style="text-align:center;color:#1e3a8a;margin:20px 0;">Unloading Checklist — Stage 0</h2>
-    <h3 style="text-align:center;color:#374151;margin-bottom:20px;">${projectName} — ${companyName}</h3>
+    <h2 style="text-align:center;color:#1e3a8a;margin:6px 0;">Unloading Checklist — Stage 0</h2>
+    <h3 style="text-align:center;color:#374151;margin-bottom:8px;">${projectName} — ${companyName}</h3>
     ${form1}
+    ${form2}
+    ${form3}
   </div>
-  <div class="content-page">${headerHtml}${form2}</div>
-  <div class="content-page">${headerHtml}${form3}</div>
 </body>
 </html>`;
 }
 
 // Main HTML template generator
-export function generateHTMLTemplate(data, projectName, companyName) {
+//
+// ASYNC because photos must be embedded before the synchronous form
+// renderers run. See utils/photoRender.js.
+export async function generateHTMLTemplate(data, projectName, companyName) {
+  await preparePhotos(data);
+  try {
+    return buildMainHtml(data, projectName, companyName);
+  } finally {
+    releasePhotos();
+  }
+}
+
+function buildMainHtml(data, projectName, companyName) {
   // Read CSS file
   const cssPath = path.join(__dirname, "../public/form-styles.css");
   let cssContent = "";
@@ -3495,6 +3533,19 @@ export function generateHTMLTemplate(data, projectName, companyName) {
     }
   } catch (error) {
     console.error("Error reading CSS file:", error);
+  }
+
+  // Read the print-only override stylesheet. This MUST be injected after
+  // form-styles.css so its rules win on equal specificity. It compacts the
+  // layout for A4 and controls the page-break / table-splitting behaviour.
+  const printCssPath = path.join(__dirname, "../public/pdf-print.css");
+  let printCssContent = "";
+  try {
+    if (fs.existsSync(printCssPath)) {
+      printCssContent = fs.readFileSync(printCssPath, "utf8");
+    }
+  } catch (error) {
+    console.error("Error reading pdf-print.css:", error);
   }
 
   // Convert images to base64 for embedding
@@ -3517,10 +3568,13 @@ export function generateHTMLTemplate(data, projectName, companyName) {
   const lastPageImage = getImageAsBase64('LastPage.jpg');
   const headerImage = getImageAsBase64('Header.jpg');
 
-  // Generate content for all stages (including stage 0 - Unloading Checklist)
+  // Generate content for stages 1-7.
+  // Stage 0 (Unloading Checklist) is intentionally EXCLUDED — it has its own
+  // dedicated "Download Unloading Checklist" button and PDF (download-stage0),
+  // so including it here would duplicate it in every report.
   let stagesContent = "";
   if (data.TractionData) {
-    for (let i = 0; i <= 7; i++) {
+    for (let i = 1; i <= 7; i++) {
       const stageKey = `stage${i}`;
       if (data.TractionData[stageKey]) {
         stagesContent += generateStageContent(data.TractionData[stageKey], i, headerImage);
@@ -3560,15 +3614,7 @@ export function generateHTMLTemplate(data, projectName, companyName) {
             display: none !important;
           }
           
-          .form-table {
-            page-break-inside: avoid;
-          }
-          
           .signature-section {
-            page-break-inside: avoid;
-          }
-          
-          .photo-upload-section {
             page-break-inside: avoid;
           }
         }
@@ -3640,15 +3686,18 @@ export function generateHTMLTemplate(data, projectName, companyName) {
           object-fit: contain;
         }
 
-        /* Content pages with header */
+        /* Content pages with header.
+           NOTE: page-break-before is deliberately NOT set here — pdf-print.css
+           below owns the page-break strategy (new page per stage, forms flow
+           continuously within a stage). */
         .content-page {
           padding: 20px;
-          page-break-before: always;
         }
+      </style>
 
-        .content-page:first-child {
-          page-break-before: auto;
-        }
+      <!-- Print overrides. MUST come last so these rules win. -->
+      <style>
+        ${printCssContent}
       </style>
     </head>
     <body>

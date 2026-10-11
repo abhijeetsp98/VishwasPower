@@ -1,6 +1,11 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import {
+  prepare as preparePhotos,
+  release as releasePhotos,
+  renderPhotoBlock,
+} from "./photoRender.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,46 +27,32 @@ function formatLabel(raw) {
     .join(" ");
 }
 
-// Photos are excluded from generated PDFs for now.
-// They were the main cause of slow generation (full-resolution images fetched
-// over HTTPS while Puppeteer blocked on networkidle0) and of excess page count.
-// Note: form-styles.css already hid .photo-upload-section under @media print,
-// so photos were silently missing from every PDF regardless.
-// TO RE-ENABLE: flip this to true and remove the .photo-upload-section
-// display:none rule in public/pdf-print.css.
-const INCLUDE_PHOTOS_IN_PDF = false;
+// Photos ARE included in generated PDFs.
+//
+// They are embedded as base64 data URIs built from 500px thumbnails read
+// directly off disk — NOT fetched over HTTP. The old code built an <img src>
+// from process.env.BACKEND_API_BASE_URL, which is set nowhere in this repo,
+// so it produced a bare relative URL. Because Puppeteer loads this HTML via
+// setContent() (origin about:blank) there is no base to resolve against, so
+// every photo would have 404'd — which is why photos never appeared.
+// See utils/photoEmbedder.js and utils/photoRender.js.
+//
+// Set to false to suppress photos again (e.g. to shrink a report).
+const INCLUDE_PHOTOS_IN_PDF = true;
 
-// Generate photo thumbnails
+// Generate photo thumbnails.
+//
+// Deliberately SYNCHRONOUS: it is called from inside template literals in
+// ~20 places in this file, where `await` is impossible. preparePhotos()
+// embeds every photo up front (async, in parallel), so this is only a cache
+// lookup. See utils/photoRender.js for the two-phase design.
+//
+// Returns "" when nothing embedded successfully, so a form with no photos —
+// or whose photo files are missing from disk — renders no heading and no
+// empty bordered box, leaving zero wasted space on paper.
 function generatePhotoThumbnails(photos, baseUrl = "") {
   if (!INCLUDE_PHOTOS_IN_PDF) return "";
-
-  if (!photos || Object.keys(photos).length === 0) {
-    return "";
-  }
-
-  const photoItems = Object.entries(photos)
-    .map(([key, photoPath]) => {
-      const fullPath = photoPath.startsWith("http") ? photoPath : `${baseUrl}/${photoPath}`;
-      return `
-        <div class="photo-upload-item">
-          <label>${formatLabel(key)}</label>
-          <img src="${fullPath}" 
-               style="max-width: 150px; max-height: 150px; object-fit: cover; 
-                      border-radius: 8px; border: 2px solid #e2e8f0;" 
-               onerror="this.style.display='none'" />
-        </div>
-      `;
-    })
-    .join("");
-
-  return `
-    <div class="photo-upload-section" style="page-break-inside: avoid;">
-      <h4>Attached Photos</h4>
-      <div class="photo-upload-grid">
-        ${photoItems}
-      </div>
-    </div>
-  `;
+  return renderPhotoBlock(photos);
 }
 
 // Generate signature section
@@ -2403,7 +2394,22 @@ function generateStageContent(stageData, stageNumber, headerImage) {
 }
 
 // Stage 0 only HTML template generator (for Unloading Checklist download)
-export function generateStage0HTMLTemplate(stage0Data, projectName, companyName) {
+//
+// ASYNC because photos must be embedded before the (synchronous) form
+// renderers run. See utils/photoRender.js.
+export async function generateStage0HTMLTemplate(stage0Data, projectName, companyName) {
+  // PHASE 1 — read + base64-encode every photo in this stage, in parallel.
+  await preparePhotos({ stage0: stage0Data });
+  try {
+    return buildStage0Html(stage0Data, projectName, companyName);
+  } finally {
+    // Always release, even if building the HTML throws, so a failed render
+    // cannot leak photo buffers into the next request.
+    releasePhotos();
+  }
+}
+
+function buildStage0Html(stage0Data, projectName, companyName) {
   const cssPath = path.join(__dirname, "../public/form-styles.css");
   let cssContent = "";
   try {
@@ -2482,7 +2488,22 @@ export function generateStage0HTMLTemplate(stage0Data, projectName, companyName)
 }
 
 // Main HTML template generator
-export function generateHTMLTemplate(data, projectName, companyName) {
+//
+// ASYNC because photos must be embedded before the (synchronous) form
+// renderers run. See utils/photoRender.js.
+export async function generateHTMLTemplate(data, projectName, companyName) {
+  // PHASE 1 — walk the whole project document and embed every photo in
+  // parallel. Thumbnails were already generated at upload time, so this is
+  // pure disk I/O.
+  await preparePhotos(data);
+  try {
+    return buildMainHtml(data, projectName, companyName);
+  } finally {
+    releasePhotos();
+  }
+}
+
+function buildMainHtml(data, projectName, companyName) {
   // Read CSS file
   const cssPath = path.join(__dirname, "../public/form-styles.css");
   let cssContent = "";

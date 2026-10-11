@@ -385,7 +385,9 @@ export const generatePDF = async (req, res) => {
 
     // Generate HTML with exact UI styling
     console.log("Generating HTML template...");
-    const html = generateHTMLTemplate(completeData, projectName, companyName);
+    // await: the generator is async because it embeds photos as base64 before
+    // rendering. Without await, setContent() would receive a Promise.
+    const html = await generateHTMLTemplate(completeData, projectName, companyName);
     console.log("HTML template generated successfully");
 
     console.log("Launching Puppeteer browser...");
@@ -452,7 +454,7 @@ export const generateStage0PDF = async (req, res) => {
     }
 
     const stage0Data = document?.autoTransformerData?.stage0 || {};
-    const html = generateStage0HTMLTemplate(stage0Data, projectName, companyName);
+    const html = await generateStage0HTMLTemplate(stage0Data, projectName, companyName);
 
     // Uses the exact same proven launch + render options as generatePDF.
     let browser;

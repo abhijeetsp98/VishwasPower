@@ -12,6 +12,7 @@ import {
   generateStage0PDF,
 } from "../controller/vConnectDataController.js";
 import { protect } from "../middleware/authMiddleware.js";
+import { generateThumbnails } from "../middleware/photoThumbnailMiddleware.js";
 
 const router = express.Router();
 
@@ -42,7 +43,11 @@ const upload = multer({ storage });
 router.post("/getTable", getTableData);
 router.post("/getStageTable", getStageTableData);
 router.post("/getCompleteTable", getCompleteTableData);
-router.post("/setTable", upload.any(), setTableData);
+// generateThumbnails runs AFTER multer has written the originals. It creates
+// the 500px print thumbnails the PDF embedder uses, so downloads need no
+// image processing. It can never fail the save — see the middleware's
+// SAFETY CONTRACT.
+router.post("/setTable", upload.any(), generateThumbnails, setTableData);
 router.post("/download-all-forms", generatePDF);
 router.post("/download-stage0", generateStage0PDF);
 
