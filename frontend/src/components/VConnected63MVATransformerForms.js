@@ -7,6 +7,33 @@ import { BACKEND_API_BASE_URL, ENABLE_IMAGE_COMPRESSION, IMAGE_COMPRESSION_MAX_W
 import { getUserInfo } from "../utils/auth"
 import { SiteConditionUnloadingForm, MainTankChecklistForm, AccessoriesCheckingForm } from "./FormStage"
 
+// ─── Saved-data merge helpers ─────────────────────────────────────────────────
+/**
+ * Keep a seeded default table when the saved payload has no usable rows.
+ *
+ * Table bodies render from `array.map(...)`, while the `<thead>` is static JSX.
+ * So if a row array arrives missing (older saved records predate the field) or
+ * empty, the headers still paint but every input row disappears — the form
+ * looks present yet there is nothing to fill in or submit.
+ */
+const keepRows = (incoming, fallback) =>
+  Array.isArray(incoming) && incoming.length > 0 ? incoming : fallback
+
+/**
+ * Merge a saved record over the seeded defaults.
+ *
+ * Always prefer this to `setFormData(response.data.data)`: a wholesale replace
+ * drops every default the response omits, including the row arrays above.
+ * `rowKeys` lists the array fields that must survive an absent/empty value.
+ */
+const mergeSavedFormData = (prev, saved, rowKeys = []) => {
+  const merged = { ...prev, ...saved }
+  rowKeys.forEach((key) => {
+    merged[key] = keepRows(saved?.[key], prev[key])
+  })
+  return merged
+}
+
 // ─── Image compression utility (same as FormStage.js) ────────────────────────
 const compressImage = (file, maxWidth, quality) => {
   return new Promise((resolve) => {
@@ -561,7 +588,7 @@ export function Stage1Form1({
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage1Form1")
-          setFormData(response.data.data)
+          setFormData((prev) => mergeSavedFormData(prev, response.data.data))
         } else {
           console.log("There is no data in DB.")
         }
@@ -2972,7 +2999,7 @@ export function Stage2Form2({
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage2Form2")
-          setFormData(response.data.data)
+          setFormData((prev) => mergeSavedFormData(prev, response.data.data))
         } else {
           console.log("There is no data in DB.")
         }
@@ -3507,7 +3534,9 @@ export function Stage3Form1({
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage3Form1")
-          setFormData(response.data.data)
+          setFormData((prev) =>
+            mergeSavedFormData(prev, response.data.data, ["vacuumRecords", "pressureTests"])
+          )
         } else {
           console.log("There is no data in DB.")
         }
@@ -4693,7 +4722,7 @@ export function Stage4Form4({
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage4Form4")
-          setFormData(response.data.data)
+          setFormData((prev) => mergeSavedFormData(prev, response.data.data))
         } else {
           console.log("There is no data in DB.")
         }
@@ -5054,7 +5083,7 @@ export function Stage5Form1({ onSubmit, onPrevious, initialData, isLastFormOfSta
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage5Form1")
-          setFormData(response.data.data)
+          setFormData((prev) => mergeSavedFormData(prev, response.data.data))
         } else {
           console.log("There is no data in DB.")
         }
@@ -5826,7 +5855,7 @@ export function Stage5Form3({
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage5Form3")
-          setFormData(response.data.data)
+          setFormData((prev) => mergeSavedFormData(prev, response.data.data))
         } else {
           console.log("There is no data in DB.")
         }
@@ -6100,7 +6129,7 @@ export function Stage5Form4({ onSubmit, onPrevious, initialData, isLastFormOfSta
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage5Form4")
-          setFormData(response.data.data)
+          setFormData((prev) => mergeSavedFormData(prev, response.data.data))
         } else {
           console.log("There is no data in DB.")
         }
@@ -6480,7 +6509,7 @@ export function Stage5Form5({ onSubmit, onPrevious, initialData, isLastFormOfSta
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage5Form5")
-          setFormData(response.data.data)
+          setFormData((prev) => mergeSavedFormData(prev, response.data.data, ["taps"]))
         } else {
           console.log("There is no data in DB.")
         }
@@ -6748,7 +6777,7 @@ export function Stage5Form6({ onSubmit, onPrevious, initialData, isLastFormOfSta
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage5Form6")
-          setFormData(response.data.data)
+          setFormData((prev) => mergeSavedFormData(prev, response.data.data, ["taps"]))
         } else {
           console.log("There is no data in DB.")
         }
@@ -7016,7 +7045,7 @@ export function Stage5Form7({ onSubmit, onPrevious, initialData, isLastFormOfSta
         })
         if (response.data && response.data.data) {
           console.log("Data fetched from DB for stage5Form7")
-          setFormData(response.data.data)
+          setFormData((prev) => mergeSavedFormData(prev, response.data.data, ["taps"]))
         } else {
           console.log("There is no data in DB.")
         }
