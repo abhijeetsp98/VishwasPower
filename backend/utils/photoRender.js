@@ -1,6 +1,6 @@
 /**
- * photoRender.js — bridges async photo embedding into the SYNCHRONOUS
- * template generators.
+ * photoRender.js — bridges async photo AND attached-document embedding into
+ * the SYNCHRONOUS template generators.
  *
  * THE PROBLEM
  * generatePhotoThumbnails() is called from inside template literals in ~27
@@ -23,7 +23,7 @@
  * which is faster than a sequential walk would be.
  */
 
-import { createPhotoEmbedder } from "./photoEmbedder.js";
+import { createPhotoEmbedder, embedPdfPages } from "./photoEmbedder.js";
 import { MAX_PHOTOS_PER_PDF } from "./photoConfig.js";
 
 /**
@@ -62,7 +62,37 @@ function collectPhotoPaths(node, out, depth = 0) {
 }
 
 /**
- * PHASE 1 — embed every photo in the document up front.
+ * Recursively collect every attached-document path (the `documents` maps).
+ *
+ * Separate from collectPhotoPaths because documents are not images: they are
+ * rasterised to page images rather than thumbnailed, and are rendered inline
+ * under one checklist row rather than in the photo grid.
+ */
+function collectDocumentPaths(node, out, depth = 0) {
+  if (!node || typeof node !== "object" || depth > 12) return out;
+
+  if (Array.isArray(node)) {
+    for (const v of node) collectDocumentPaths(v, out, depth + 1);
+    return out;
+  }
+
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "documents" && value && typeof value === "object") {
+      for (const dv of Object.values(value)) {
+        if (typeof dv === "string" && dv.trim()) out.add(dv);
+        else if (Array.isArray(dv)) {
+          for (const d of dv) if (typeof d === "string" && d.trim()) out.add(d);
+        }
+      }
+    } else if (value && typeof value === "object") {
+      collectDocumentPaths(value, out, depth + 1);
+    }
+  }
+  return out;
+}
+
+/**
+ * PHASE 1 — embed every photo AND every attached document's pages up front.
  * Must be awaited before generating HTML.
  *
  * @param {object} data the full project document from Mongo
@@ -73,21 +103,40 @@ export async function prepare(data, opts = {}) {
   const max = opts.max ?? MAX_PHOTOS_PER_PDF;
   const embedder = createPhotoEmbedder({ max });
   const paths = [...collectPhotoPaths(data, new Set())];
+  const docPaths = [...collectDocumentPaths(data, new Set())];
 
   // Parallel: resizing already happened at upload, so this is pure I/O.
-  const uris = await Promise.all(paths.map((p) => embedder.embed(p)));
+  // Documents run in the same batch — rasterising is normally cached on disk
+  // from upload time, so this is usually pure I/O too.
+  const [uris, docResults] = await Promise.all([
+    Promise.all(paths.map((p) => embedder.embed(p))),
+    Promise.all(docPaths.map((p) => embedPdfPages(p))),
+  ]);
 
   const cache = new Map();
   paths.forEach((p, i) => cache.set(p, uris[i]));
 
+  const docCache = new Map();
+  docPaths.forEach((p, i) => docCache.set(p, docResults[i]));
+
   const s = embedder.stats();
-  ctx = { cache, stats: { total: paths.length, ...s } };
+  const docPagesEmbedded = docResults.reduce((n, r) => n + r.pageUris.length, 0);
+  ctx = {
+    cache,
+    docCache,
+    stats: { total: paths.length, ...s, documents: docPaths.length, docPagesEmbedded },
+  };
 
   if (paths.length > 0) {
     console.log(
       `[photoRender] ${s.embedded}/${paths.length} photos embedded` +
         (s.skippedMissing ? `, ${s.skippedMissing} missing` : "") +
         (s.skippedOverCap ? `, ${s.skippedOverCap} over cap` : "")
+    );
+  }
+  if (docPaths.length > 0) {
+    console.log(
+      `[photoRender] ${docPagesEmbedded} document page(s) embedded from ${docPaths.length} file(s)`
     );
   }
   return ctx.stats;
@@ -175,6 +224,63 @@ export function renderPhotoBlock(photos) {
       <div class="photo-upload-grid">${items}
       </div>
       ${capped}
+    </div>
+  `;
+}
+
+/**
+ * PHASE 2 — synchronous HTML for ONE attached document's pages.
+ *
+ * Rendered full-width and in page order, so a signed/stamped dispatch document
+ * can be read in the report rather than merely named. Intended to be dropped
+ * into a full-width `<td colspan>` directly beneath the checklist row the
+ * document belongs to, which is what keeps it "below that field" while the rest
+ * of the table continues.
+ *
+ * EMPTY STATE: returns "" when the document is absent or could not be
+ * rasterised (no Ghostscript, unreadable file). Callers fall back to listing
+ * the filename via generateAttachedDocuments, which is the pre-existing
+ * behaviour — so a host without Ghostscript still produces a valid report.
+ *
+ * @param {object} documents the form's documents map
+ * @param {string} docKey which entry to render, e.g. "signAndStampPdf"
+ * @returns {string} HTML, or "" to render nothing
+ */
+export function renderDocumentPages(documents, docKey) {
+  if (!ctx || !ctx.docCache || !documents || typeof documents !== "object") return "";
+
+  const value = documents[docKey];
+  const storedPath = Array.isArray(value) ? value[0] : value;
+  if (typeof storedPath !== "string" || !storedPath.trim()) return "";
+
+  const entry = ctx.docCache.get(storedPath);
+  if (!entry || entry.pageUris.length === 0) return "";
+
+  const { pageUris, total } = entry;
+  const label = labelFor(docKey);
+
+  const pages = pageUris
+    .map(
+      (uri, i) => `
+        <div class="doc-page">
+          <label>${escapeAttr(label)} — page ${i + 1} of ${total}</label>
+          <img src="${uri}" alt="${escapeAttr(`${label} page ${i + 1}`)}" />
+        </div>`
+    )
+    .join("");
+
+  // Never silently drop pages — say how many were omitted.
+  const omitted = total - pageUris.length;
+  const cappedNote =
+    omitted > 0
+      ? `<p class="doc-cap-note">${omitted} further page(s) not shown in this report.</p>`
+      : "";
+
+  return `
+    <div class="doc-pages">
+      <h4>${escapeAttr(label)}</h4>
+      ${pages}
+      ${cappedNote}
     </div>
   `;
 }

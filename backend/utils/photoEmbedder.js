@@ -33,8 +33,10 @@ import {
   THUMB_WIDTH,
   THUMB_QUALITY,
   MAX_PHOTOS_PER_PDF,
+  MAX_PDF_PAGES_EMBEDDED,
   thumbPathFor,
 } from "./photoConfig.js";
+import { rasterizePdf } from "./pdfRasterizer.js";
 
 const BACKEND_ROOT = path.join(UPLOADS_ROOT, "..");
 
@@ -118,6 +120,41 @@ async function readForEmbed(absOriginal) {
     // the engineer's evidence being present.
     const ext = path.extname(absOriginal).toLowerCase();
     return { buf: await fs.readFile(absOriginal), mime: MIME_BY_EXT[ext] || "image/jpeg" };
+  }
+}
+
+/**
+ * Embed an attached PDF's pages as inline images.
+ *
+ * Rasterising is idempotent and cached on disk by pdfRasterizer, so calling
+ * this during a download is cheap for any document already processed at upload
+ * time. For documents uploaded BEFORE this feature existed it rasterises now —
+ * the same lazy-regeneration fallback readForEmbed() uses for thumbnails.
+ *
+ * Always resolves. `{pageUris: [], total: 0}` means "cannot show pages" (file
+ * gone, unreadable, or no Ghostscript) and the caller must fall back to naming
+ * the file.
+ *
+ * @param {string} storedPath value from Mongo, e.g. "uploads/.../x.pdf"
+ * @returns {Promise<{pageUris: string[], total: number}>} `total` is the real
+ *   page count, which may exceed pageUris.length when the cap applied.
+ */
+export async function embedPdfPages(storedPath, { maxPages = MAX_PDF_PAGES_EMBEDDED } = {}) {
+  try {
+    const abs = await resolveOnDisk(storedPath);
+    if (!abs) return { pageUris: [], total: 0 };
+
+    const { pages, total } = await rasterizePdf(abs, { maxPages });
+    if (pages.length === 0) return { pageUris: [], total: 0 };
+
+    const bufs = await Promise.all(pages.map((p) => fs.readFile(p)));
+    return {
+      pageUris: bufs.map((b) => `data:image/jpeg;base64,${b.toString("base64")}`),
+      total,
+    };
+  } catch (err) {
+    console.warn(`[photoEmbedder] could not embed pages of ${storedPath}: ${err.message}`);
+    return { pageUris: [], total: 0 };
   }
 }
 

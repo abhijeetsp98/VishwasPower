@@ -5,6 +5,7 @@ import {
   prepare as preparePhotos,
   release as releasePhotos,
   renderPhotoBlock,
+  renderDocumentPages,
 } from "./photoRender.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -50,13 +51,20 @@ function generatePhotoThumbnails(photos, baseUrl = "") {
   return renderPhotoBlock(photos);
 }
 
-// List non-image attachments (e.g. the signed/stamped dispatch PDF). A PDF
-// cannot be embedded as an image and a hyperlink is useless on paper, so the
-// report states the filename and that the file is held separately. Returns ""
-// when there are none, so no empty heading is printed.
-function generateAttachedDocuments(documents) {
+// Fallback listing for non-image attachments that could NOT be rendered inline.
+//
+// A document whose pages were rasterised appears in full beneath its checklist
+// row (see renderDocumentPages), so it is excluded here via `renderedInline` —
+// otherwise the report would both show the document and claim it was held
+// separately. This list therefore covers only documents that are not tied to a
+// row, or any document when rasterising is unavailable (no Ghostscript, or an
+// unreadable file), in which case naming the file is the best we can do.
+//
+// Returns "" when there is nothing left to list, so no empty heading is printed.
+function generateAttachedDocuments(documents, renderedInline = []) {
+  const skip = new Set(renderedInline);
   const entries = Object.entries(documents || {}).filter(
-    ([, value]) => typeof value === "string" && value
+    ([key, value]) => typeof value === "string" && value && !skip.has(key)
   );
   if (entries.length === 0) return "";
 
@@ -3229,8 +3237,26 @@ function generateStage0Form2(formData) {
     { label: "After unloading photos", key: "afterUnloadingPhotos" },
     { label: "TOG Level Check as per dispatch", key: "togLevelCheck" },
     { label: "After All check TRS Covering photo", key: "trsCoveringPhoto" },
-    { label: "Sign and Stamp Copy of all documents as per dispatch", key: "signAndStampCopy" },
+    // docKey binds a row to an entry in formData.documents, so the attached
+    // file's pages render directly beneath this row. Same `docKey` convention
+    // the Stage 0 fill form uses in FormStage.js.
+    {
+      label: "Sign and Stamp Copy of all documents as per dispatch",
+      key: "signAndStampCopy",
+      docKey: "signAndStampPdf",
+    },
   ];
+
+  // Resolve the inline documents BEFORE building the table: a document only
+  // gets a row if its pages actually embedded, and generateAttachedDocuments
+  // needs to know which keys were handled so it doesn't list them again.
+  const inlineDocs = new Map();
+  rows.forEach((r) => {
+    if (!r.docKey) return;
+    const html = renderDocumentPages(formData.documents, r.docKey);
+    if (html) inlineDocs.set(r.key, html);
+  });
+
   return `
     <div class="form-container">
       <div class="company-header"><h2>MAIN TANK CHECKLIST</h2></div>
@@ -3245,14 +3271,27 @@ function generateStage0Form2(formData) {
           </tr>
         </thead>
         <tbody>
-          ${rows.map(r => generateUnloadingCheckRow(r.label, formData[r.key])).join("")}
+          ${rows
+            .map((r) => {
+              const row = generateUnloadingCheckRow(r.label, formData[r.key]);
+              const doc = inlineDocs.get(r.key);
+              // A full-width row is what puts the document below its own field
+              // while the rest of the checklist carries on underneath it.
+              return doc
+                ? `${row}<tr class="doc-pages-row"><td colspan="5" style="border:1px solid #e5e7eb;padding:6px;">${doc}</td></tr>`
+                : row;
+            })
+            .join("")}
         </tbody>
       </table>
       <div style="display:flex;gap:40px;margin-top:16px;">
         <div><strong>VPES Signature Date:</strong> ${formData.vpesSignatureDate || ""}</div>
         <div><strong>Representative Signature Date:</strong> ${formData.representativeSignatureDate || ""}</div>
       </div>
-      ${generateAttachedDocuments(formData.documents)}
+      ${generateAttachedDocuments(
+        formData.documents,
+        rows.filter((r) => r.docKey && inlineDocs.has(r.key)).map((r) => r.docKey)
+      )}
       ${generatePhotoThumbnails(formData.photos)}
     </div>
   `;

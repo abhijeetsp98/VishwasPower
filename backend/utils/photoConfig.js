@@ -50,6 +50,62 @@ export const MAX_PHOTOS_PER_PDF = 80;
 export const UPLOADS_ROOT = path.join(__dirname, "..", "uploads");
 
 /**
+ * Maximum pages of an attached PDF rendered into a report.
+ *
+ * The signed/stamped dispatch paperwork is normally 1-3 pages, but nothing
+ * stops someone attaching a 30-page scan. Each page is a full-width image
+ * (~250-400 KB of base64 at the settings below), so an uncapped document could
+ * add tens of MB to the report HTML and push Chrome into a navigation timeout.
+ * Past this cap the report prints an "N further page(s) not shown" note rather
+ * than silently dropping them.
+ */
+export const MAX_PDF_PAGES_EMBEDDED = 10;
+
+/**
+ * Rasterisation resolution for attached PDF pages.
+ *
+ * Why 150: A4 at 150 DPI is ~1240x1754 px, which keeps a rubber stamp, a
+ * handwritten signature and dispatch table text legible in print and when
+ * zoomed on screen. 200 DPI roughly doubles the bytes for little visible gain
+ * on paper; 100 DPI starts to smear stamp text.
+ *
+ * Unlike photos (THUMB_WIDTH 500, shown in a 3-up grid at 120px tall) these
+ * pages are documents meant to be READ, so they get far more pixels.
+ */
+export const PDF_RASTER_DPI = 150;
+
+/** JPEG quality for rasterised PDF pages. */
+export const PDF_PAGE_QUALITY = 70;
+
+/**
+ * Derive the page-image path for page `n` of a PDF, e.g.
+ *   Stage0_Form2_signAndStampPdf.pdf  ->  Stage0_Form2_signAndStampPdf.page-3.jpg
+ *
+ * Kept beside the original for the same reason thumbnails are: no new
+ * directory tree, and deleting a project folder removes the derivatives too.
+ */
+export function pdfPagePathFor(originalPath, n) {
+  const ext = path.extname(originalPath);
+  const base = ext ? originalPath.slice(0, -ext.length) : originalPath;
+  return `${base}.page-${n}.jpg`;
+}
+
+/**
+ * Sidecar recording a rasterised PDF's real page count, written beside the
+ * page images.
+ *
+ * Without it, knowing "page 1 of 15" would mean asking Ghostscript for the
+ * count on EVERY download even when the page images are already cached — and
+ * on a host where Ghostscript is missing or broken, cached pages could not be
+ * used at all because the count would come back 0.
+ */
+export function pdfMetaPathFor(originalPath) {
+  const ext = path.extname(originalPath);
+  const base = ext ? originalPath.slice(0, -ext.length) : originalPath;
+  return `${base}.pages.json`;
+}
+
+/**
  * The extensions that can be thumbnailed — which is also the definition of
  * "safe to put in a form's photos map". Anything else (a PDF, say) must go to
  * the `documents` map instead: photoEmbedder.js falls back to image/jpeg for

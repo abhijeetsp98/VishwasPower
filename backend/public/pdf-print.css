@@ -312,3 +312,80 @@ input[type="file"] {
   color: #718096;
   margin: 3px 0 0;
 }
+
+/* ─── Attached document pages ────────────────────────────────────────────────
+   An uploaded PDF (the signed/stamped dispatch copy) is rasterised to page
+   images and rendered inside a full-width `<td colspan>` directly beneath its
+   own checklist row, so the reviewer reads the document in context and the
+   table then continues. See utils/pdfRasterizer.js and
+   renderDocumentPages() in utils/photoRender.js.
+
+   Unlike the photo grid these are full width with height:auto. A photo only
+   has to be recognisable at 32mm; this is paperwork that must be READ — a
+   stamp, a signature and dispatch table text all have to stay legible.
+
+   EMPTY STATE: the generator emits no .doc-pages at all when nothing
+   rasterised, so there is never an empty box on paper. */
+.doc-pages {
+  display: block !important;
+  margin: 6px 0;
+  padding: 0;
+}
+
+.doc-pages h4 {
+  font-size: 8.5pt;
+  font-weight: 700;
+  margin: 0 0 4px;
+  padding: 0;
+  color: #2d3748;
+  page-break-after: avoid;
+}
+
+.doc-page {
+  margin: 0 0 6px;
+  padding: 0;
+  text-align: center;
+  /* A page image is close to a full sheet, so never let one split across a
+     paper boundary — half a stamp on each side is unreadable. */
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+.doc-page label {
+  display: block;
+  font-size: 7pt;
+  font-weight: 600;
+  color: #4a5568;
+  margin: 0 0 2px;
+  letter-spacing: 0;
+  page-break-after: avoid;
+}
+
+.doc-page img {
+  display: block;
+  width: 100%;
+  /* auto, not a fixed height: never distort scanned paperwork. */
+  height: auto;
+  /* Keep a tall page within one printed sheet alongside its caption. */
+  max-height: 245mm;
+  object-fit: contain;
+  border: 1px solid #cbd5e0;
+  border-radius: 0;
+  margin: 0 auto;
+}
+
+/* Shown only when the per-document page cap is hit. */
+.doc-cap-note {
+  font-size: 7.5pt;
+  font-style: italic;
+  color: #718096;
+  margin: 3px 0 0;
+}
+
+/* The wrapper row must not inherit the zebra/hover styling meant for data
+   rows, and must be allowed to break — a multi-page document is taller than
+   any single sheet. */
+.doc-pages-row {
+  background: none !important;
+  page-break-inside: auto;
+}

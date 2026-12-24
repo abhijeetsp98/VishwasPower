@@ -19,8 +19,10 @@
  */
 
 import fs from "fs/promises";
+import path from "path";
 import sharp from "sharp";
 import { THUMB_WIDTH, THUMB_QUALITY, thumbPathFor, IMAGE_EXT } from "./photoConfig.js";
+import { rasterizePdf } from "./pdfRasterizer.js";
 
 /**
  * Create a downscaled JPEG thumbnail next to the original.
@@ -81,4 +83,40 @@ export async function processUploadedPhotos(files) {
     console.log(`[photoProcessor] ${created}/${files.length} thumbnails ready`);
   }
   return { total: files.length, created };
+}
+
+/**
+ * Rasterise uploaded PDFs to page images so the report can show their contents.
+ *
+ * Same upload-time reasoning as thumbnails: a dispatch PDF is attached once but
+ * the report is downloaded repeatedly, and downloads run Chrome with
+ * --single-process on the VPS. Doing it here keeps generation to disk reads.
+ *
+ * Non-PDF, non-image files are ignored. Always resolves — see the SAFETY
+ * CONTRACT at the top of this file. If this fails or Ghostscript is absent,
+ * photoRender.js rasterises lazily at download time instead.
+ *
+ * @param {Array<{path:string}>} files req.files from multer
+ * @returns {Promise<{total:number, rendered:number}>}
+ */
+export async function processUploadedDocuments(files) {
+  if (!Array.isArray(files) || files.length === 0) {
+    return { total: 0, rendered: 0 };
+  }
+
+  const pdfs = files.filter(
+    (f) => f?.path && path.extname(f.path).toLowerCase() === ".pdf"
+  );
+  if (pdfs.length === 0) return { total: 0, rendered: 0 };
+
+  // Sequential, unlike thumbnails: Ghostscript is CPU-heavy and a form save
+  // carries at most one or two documents, so there is nothing to gain from
+  // running them in parallel and real risk in spiking a small VPS.
+  let rendered = 0;
+  for (const f of pdfs) {
+    const { pages } = await rasterizePdf(f.path);
+    if (pages.length > 0) rendered++;
+  }
+
+  return { total: pdfs.length, rendered };
 }
