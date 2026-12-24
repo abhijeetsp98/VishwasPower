@@ -50,6 +50,18 @@ export const MAX_PHOTOS_PER_PDF = 80;
 export const UPLOADS_ROOT = path.join(__dirname, "..", "uploads");
 
 /**
+ * The extensions that can be thumbnailed — which is also the definition of
+ * "safe to put in a form's photos map". Anything else (a PDF, say) must go to
+ * the `documents` map instead: photoEmbedder.js falls back to image/jpeg for
+ * unknown extensions, so a PDF left in `photos` would be inlined into the
+ * report HTML as a broken data:image URI.
+ *
+ * Lives here rather than in photoProcessor.js so callers that only need the
+ * test — formFileFields.js — don't have to import sharp.
+ */
+export const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|tiff?)$/i;
+
+/**
  * Derive the thumbnail path for an original image path.
  * Replaces the extension so repeated calls are idempotent:
  *   photo.jpg       -> photo.thumb.jpg

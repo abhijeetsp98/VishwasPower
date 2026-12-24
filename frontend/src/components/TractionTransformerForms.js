@@ -5,7 +5,7 @@ import "./form-styles.css"
 import axios from "axios"
 import { BACKEND_API_BASE_URL, ENABLE_IMAGE_COMPRESSION, IMAGE_COMPRESSION_MAX_WIDTH, IMAGE_COMPRESSION_QUALITY } from "./constant"
 import { getUserInfo } from "../utils/auth"
-import { SiteConditionUnloadingForm, MainTankChecklistForm, AccessoriesCheckingForm } from "./FormStage"
+import { SiteConditionUnloadingForm, MainTankChecklistForm, AccessoriesCheckingForm, keptFiles } from "./FormStage"
 
 // ─── Saved-data merge helpers ─────────────────────────────────────────────────
 /**
@@ -11274,12 +11274,26 @@ const TractionTransformerForms = ({
               formDataToSend.append(`photos[${photoKey}]`, fileToUpload);
             }
           }
+        } else if (key === "documents" && typeof value === "object") {
+          // PDFs ride the same photos[...] field name; setTableData splits them
+          // back out by file extension into the form's `documents` map.
+          for (const [docKey, file] of Object.entries(value)) {
+            if (file instanceof File) {
+              formDataToSend.append(`photos[${docKey}]`, file);
+            }
+          }
         } else if (typeof value === "object") {
           formDataToSend.append(key, JSON.stringify(value));
         } else {
           formDataToSend.append(key, value ?? "");
         }
       }
+
+      // Re-declare the files the user KEPT. setTableData $sets the whole form
+      // object, so anything not sent is dropped — without this, re-saving a
+      // form wiped every previously uploaded file.
+      formDataToSend.append("existingPhotos", JSON.stringify(keptFiles(data.photos)));
+      formDataToSend.append("existingDocuments", JSON.stringify(keptFiles(data.documents)));
 
       // Submit to API
       await axios.post(
@@ -11448,6 +11462,9 @@ const TractionTransformerForms = ({
         stage={stage}
         companyName={companyName}
         projectName={projectName}
+        // Stage 0 forms are shared with Auto/VConnect; tell them which
+        // department's collection to read back from.
+        apiEndpoint="tractionData"
       />
     </div>
   )

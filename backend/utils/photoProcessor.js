@@ -20,9 +20,7 @@
 
 import fs from "fs/promises";
 import sharp from "sharp";
-import { THUMB_WIDTH, THUMB_QUALITY, thumbPathFor } from "./photoConfig.js";
-
-const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|tiff?)$/i;
+import { THUMB_WIDTH, THUMB_QUALITY, thumbPathFor, IMAGE_EXT } from "./photoConfig.js";
 
 /**
  * Create a downscaled JPEG thumbnail next to the original.

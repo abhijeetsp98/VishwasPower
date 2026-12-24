@@ -5,6 +5,7 @@ import fs from "fs"
 import PDFDocument from "pdfkit"
 import puppeteer from "puppeteer"
 import { generateHTMLTemplate, generateStage0HTMLTemplate } from "../utils/pdfTractionTemplateGenerator.js"
+import { collectFormFiles, toPublicFileUrls } from "../utils/formFileFields.js"
 
 // Puppeteer launch options — this exact configuration is known to work on the
 // production VPS. BOTH PDF routes (generatePDF and generateStage0PDF) must use
@@ -125,33 +126,8 @@ export const getStageTableData = async (req, res) => {
     const protocol = req.headers['x-forwarded-proto'] || req.protocol;
     const baseUrl = `${protocol}://${req.get("host")}`;
 
-    // 🔹 Recursively convert any "photos" map values to full URLs
-    const convertPhotoPathsToUrls = (data) => {
-      if (!data || typeof data !== "object") return data
-
-      if (data.photos && typeof data.photos === "object") {
-        const newPhotos = {}
-        for (const [key, value] of Object.entries(data.photos)) {
-          if (typeof value === "string") {
-            newPhotos[key] = `${baseUrl}/${value}`
-          } else if (Array.isArray(value)) {
-            newPhotos[key] = value.map((v) => (typeof v === "string" ? `${baseUrl}/${v}` : v))
-          }
-        }
-        data.photos = newPhotos
-      }
-
-      // also check nested sub-objects
-      for (const [k, v] of Object.entries(data)) {
-        if (v && typeof v === "object") {
-          data[k] = convertPhotoPathsToUrls(v)
-        }
-      }
-
-      return data
-    }
-
-    const responseData = convertPhotoPathsToUrls(nestedData)
+    // 🔹 Convert stored file paths in photos/documents maps to full public URLs
+    const responseData = toPublicFileUrls(nestedData, baseUrl)
 
     res.status(200).json({
       message: `Data for stage ${stage} retrieved successfully`,
@@ -187,9 +163,13 @@ export const getTableData = async (req, res) => {
       })
     }
 
+    // 🔹 Build base URL dynamically (use x-forwarded-proto for nginx/SSL proxy)
+    const protocol = req.headers['x-forwarded-proto'] || req.protocol;
+    const baseUrl = `${protocol}://${req.get("host")}`;
+
     res.status(200).json({
       message: `Data for stage ${stage}, form ${formNumber} retrieved successfully`,
-      data: nestedData,
+      data: toPublicFileUrls(nestedData, baseUrl),
     })
   } catch (error) {
     console.error("Error retrieving form data:", error)
@@ -256,25 +236,14 @@ export const setTableData = async (req, res) => {
       }
     }
 
-    // ✅ process uploaded photos
-    const photos = {}
-    if (req.files && req.files.length > 0) {
-      req.files.forEach((file) => {
-        const match = file.fieldname.match(/photos\[(.+)\]/)
-        if (match) {
-          const key = match[1]
-          // Use file.path which includes the full relative path (e.g. uploads/TractionTransformer/Company/Project/filename.jpg)
-          photos[key] = file.path.replace(/\\/g, '/')
-        }
-      })
-    }
-
-    if (Object.keys(photos).length > 0) {
-      parsedData.photos = {
-        ...(parsedData.photos || {}),
-        ...photos,
-      }
-    }
+    // ✅ process uploaded files — images into photos, PDFs etc. into documents,
+    // merged with the already-saved files the client declared it kept.
+    // See utils/formFileFields.js for why both of those matter.
+    const { photos, documents } = collectFormFiles(req)
+    delete parsedData.existingPhotos
+    delete parsedData.existingDocuments
+    if (photos) parsedData.photos = photos
+    if (documents) parsedData.documents = documents
 
     // ✅ Save into Mongo
     const updatedForm = await Traction.findOneAndUpdate(

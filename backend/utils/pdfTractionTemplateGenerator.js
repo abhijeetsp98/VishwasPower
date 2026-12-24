@@ -50,6 +50,34 @@ function generatePhotoThumbnails(photos, baseUrl = "") {
   return renderPhotoBlock(photos);
 }
 
+// List non-image attachments (e.g. the signed/stamped dispatch PDF). A PDF
+// cannot be embedded as an image and a hyperlink is useless on paper, so the
+// report states the filename and that the file is held separately. Returns ""
+// when there are none, so no empty heading is printed.
+function generateAttachedDocuments(documents) {
+  const entries = Object.entries(documents || {}).filter(
+    ([, value]) => typeof value === "string" && value
+  );
+  if (entries.length === 0) return "";
+
+  const rows = entries
+    .map(([key, value]) => {
+      const fileName = decodeURIComponent(String(value).split("/").pop());
+      return `<li style="margin-bottom:4px;"><strong>${formatLabel(key)}:</strong> ${fileName}</li>`;
+    })
+    .join("");
+
+  return `
+    <div style="margin-top:12px;">
+      <h4 style="margin-bottom:6px;">Attached Documents</h4>
+      <ul style="margin:0;padding-left:18px;font-size:12px;">${rows}</ul>
+      <div style="font-size:11px;color:#6b7280;margin-top:4px;">
+        Attached separately to this report.
+      </div>
+    </div>
+  `;
+}
+
 // Generate signature section
 function generateSignatureSection(signatures) {
   if (!signatures) return "";
@@ -3224,6 +3252,7 @@ function generateStage0Form2(formData) {
         <div><strong>VPES Signature Date:</strong> ${formData.vpesSignatureDate || ""}</div>
         <div><strong>Representative Signature Date:</strong> ${formData.representativeSignatureDate || ""}</div>
       </div>
+      ${generateAttachedDocuments(formData.documents)}
       ${generatePhotoThumbnails(formData.photos)}
     </div>
   `;

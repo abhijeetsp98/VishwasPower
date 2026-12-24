@@ -1,10 +1,22 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import "./form-styles.css";
 import axios from "axios";
 import { BACKEND_API_BASE_URL, additionalLogging, ENABLE_IMAGE_COMPRESSION, IMAGE_COMPRESSION_MAX_WIDTH, IMAGE_COMPRESSION_QUALITY } from "./constant";
 import { getUserInfo } from "../utils/auth";
+
+// A form's photos/documents map mixes File objects (picked in this session)
+// with URL strings (already saved on the server). Only the strings need to be
+// re-declared on submit so the backend knows to keep them — see the
+// "existingPhotos" field in handleFormSubmit.
+const keptFiles = (map) => {
+  const kept = {};
+  Object.entries(map || {}).forEach(([key, value]) => {
+    if (typeof value === "string" && value) kept[key] = value;
+  });
+  return kept;
+};
 
 // ─── Image compression utility (runs in browser, no library needed) ──────────
 const compressImage = (file, maxWidth, quality) => {
@@ -244,6 +256,7 @@ const FormStage = ({
     // Prepare data for backend
     const formDataForBackend = { ...data };
     delete formDataForBackend.photos;
+    delete formDataForBackend.documents;
 
     const updatedFormData = { ...formData, [currentForm.form]: formDataForBackend };
 
@@ -279,6 +292,24 @@ const FormStage = ({
           }
         }
       }
+
+      // Append documents (PDFs). They travel on the same photos[...] field name
+      // so multer names them consistently; setTableData splits them back out by
+      // file extension so a non-image never lands in the photos map.
+      if (data.documents && Object.keys(data.documents).length > 0) {
+        for (const [docKey, file] of Object.entries(data.documents)) {
+          if (file instanceof File) {
+            multipartData.append(`photos[${docKey}]`, file);
+          }
+        }
+      }
+
+      // Re-declare the files the user KEPT. setTableData $sets the whole form
+      // object, so anything not sent is dropped — without this, re-saving a
+      // form wiped every previously uploaded file. Values that are still
+      // strings are the saved ones; a removed entry is simply absent.
+      multipartData.append("existingPhotos", JSON.stringify(keptFiles(data.photos)));
+      multipartData.append("existingDocuments", JSON.stringify(keptFiles(data.documents)));
 
       // 🔹 Single POST to backend — multer handles file storage on VPS
       await axios.post(
@@ -637,6 +668,49 @@ const useSignatureCanvas = (initialDataUrl) => {
 };
 
 // Enhanced Photo Upload Component with Camera and Gallery Support
+// ─── Multi-photo slot helpers ────────────────────────────────────────────────
+// A "slot" is one declared photo requirement (e.g. afterUnloadingPhoto). Several
+// images can share a slot: the first keeps the bare key so data saved before
+// multi-upload existed still loads, extras get _2, _3, ... Keys stay flat
+// strings because the Mongoose `photos` field is `Map of String` and multer
+// derives the on-disk filename straight from the key.
+const slotKeys = (slotKey, photoMap = {}) => {
+  const re = new RegExp(`^${slotKey}(?:_(\\d+))?$`);
+  const indexOf = (k) => Number((k.match(/_(\d+)$/) || [, 1])[1]);
+  return Object.keys(photoMap)
+    .filter((k) => re.test(k) && photoMap[k])
+    .sort((a, b) => indexOf(a) - indexOf(b));
+};
+
+const nextSlotKey = (slotKey, photoMap = {}) => {
+  if (!photoMap[slotKey]) return slotKey;
+  let i = 2;
+  while (photoMap[`${slotKey}_${i}`]) i += 1;
+  return `${slotKey}_${i}`;
+};
+
+// Photo map values are either a File (just picked) or a URL string (already
+// saved). This resolves both to something an <img src> accepts, keeping exactly
+// one object URL per File so re-renders don't leak a new one on every pass.
+const usePreviewUrl = () => {
+  const cache = useRef(new Map());
+  useEffect(() => {
+    const map = cache.current;
+    return () => {
+      map.forEach((url) => URL.revokeObjectURL(url));
+      map.clear();
+    };
+  }, []);
+  return (value) => {
+    if (!value) return null;
+    if (typeof value === "string") return value;
+    if (!cache.current.has(value)) {
+      cache.current.set(value, URL.createObjectURL(value));
+    }
+    return cache.current.get(value);
+  };
+};
+
 const PhotoUploadSection = ({
   title,
   photos,
@@ -647,25 +721,22 @@ const PhotoUploadSection = ({
   const [cameraStream, setCameraStream] = useState(null);
   const [showCamera, setShowCamera] = useState(false);
   const [currentPhotoKey, setCurrentPhotoKey] = useState(null);
-  const [capturedPhotos, setCapturedPhotos] = useState({});
+  const [localFiles, setLocalFiles] = useState({});
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
+  const previewUrl = usePreviewUrl();
 
-  // Initialize capturedPhotos with existing photo URLs from database
-  useEffect(() => {
-    if (initialPhotos && Object.keys(initialPhotos).length > 0) {
-      setCapturedPhotos(prevPhotos => {
-        // Only add photos from initialPhotos that don't already exist in prevPhotos
-        const newPhotos = { ...prevPhotos };
-        Object.keys(initialPhotos).forEach(key => {
-          if (!newPhotos[key]) {
-            newPhotos[key] = initialPhotos[key];
-          }
-        });
-        return newPhotos;
-      });
-    }
-  }, [initialPhotos]);
+  // Slot contents = what is saved (initialPhotos, which call sites pass as the
+  // live formData.photos) overlaid with whatever was picked this session. Call
+  // sites that don't pass initialPhotos still work — localFiles alone carries
+  // their previews. Falsy values mean "removed" and are dropped.
+  const liveMap = useMemo(() => {
+    const merged = { ...(initialPhotos || {}), ...localFiles };
+    Object.keys(merged).forEach((k) => {
+      if (!merged[k]) delete merged[k];
+    });
+    return merged;
+  }, [initialPhotos, localFiles]);
 
   const startCamera = async (photoKey) => {
     try {
@@ -709,19 +780,7 @@ const PhotoUploadSection = ({
             const file = new File([blob], `camera-capture-${Date.now()}.jpg`, {
               type: "image/jpeg",
             });
-            
-            // Create preview URL for the captured image
-            const previewUrl = URL.createObjectURL(blob);
-            
-            // Update captured photos state immediately
-            setCapturedPhotos(prev => ({
-              ...prev,
-              [currentPhotoKey]: previewUrl
-            }));
-            
-            // Call the parent component's photo change handler
-            onPhotoChange(currentPhotoKey, file);
-            
+            handleFileSelect(currentPhotoKey, [file]);
             // Stop camera after successful capture
             stopCamera();
           }
@@ -732,41 +791,30 @@ const PhotoUploadSection = ({
     }
   };
 
-  const handleFileSelect = (photoKey, files) => {
-    if (allowMultiple && files.length > 1) {
-      // Handle multiple files
-      Array.from(files).forEach((file, index) => {
-        const previewUrl = URL.createObjectURL(file);
-        const key = `${photoKey}_${index}`;
-        setCapturedPhotos(prev => ({
-          ...prev,
-          [key]: previewUrl
-        }));
-        onPhotoChange(key, file);
-      });
-    } else {
-      // Handle single file
-      const file = files[0];
-      if (file) {
-        const previewUrl = URL.createObjectURL(file);
-        setCapturedPhotos(prev => ({
-          ...prev,
-          [photoKey]: previewUrl
-        }));
-        onPhotoChange(photoKey, file);
-      }
-    }
+  // Every picked file is appended to the slot — the first free key in the slot
+  // for each one, so picking 3 images fills key, key_2, key_3.
+  const handleFileSelect = (slotKey, files) => {
+    const picked = Array.from(files || []).filter(Boolean);
+    if (picked.length === 0) return;
+
+    const taken = { ...liveMap };
+    const added = {};
+    picked.forEach((file) => {
+      const key = nextSlotKey(slotKey, taken);
+      taken[key] = file;
+      added[key] = file;
+      onPhotoChange(key, file);
+    });
+    setLocalFiles((prev) => ({ ...prev, ...added }));
   };
 
   const removePhoto = (photoKey) => {
-    setCapturedPhotos(prev => {
-      const newPhotos = { ...prev };
-      if (newPhotos[photoKey]) {
-        URL.revokeObjectURL(newPhotos[photoKey]);
-        delete newPhotos[photoKey];
-      }
-      return newPhotos;
+    setLocalFiles((prev) => {
+      const next = { ...prev };
+      delete next[photoKey];
+      return next;
     });
+    // Tells the parent to drop it, which also clears it from initialPhotos.
     onPhotoChange(photoKey, null);
   };
 
@@ -778,15 +826,23 @@ const PhotoUploadSection = ({
         console.error("Error playing video:", error);
       });
     }
-    
-    return () => {
-      stopCamera(); // Cleanup on unmount
-      // Cleanup preview URLs
-      Object.values(capturedPhotos).forEach(url => {
-        URL.revokeObjectURL(url);
-      });
-    };
   }, [showCamera, cameraStream]);
+
+  // Camera teardown is unmount-only. It used to share the effect above, which
+  // meant every camera open/close also revoked the preview URLs of photos the
+  // user had already attached. Object URLs are now owned by usePreviewUrl().
+  const streamRef = useRef(null);
+  useEffect(() => {
+    streamRef.current = cameraStream;
+  }, [cameraStream]);
+  useEffect(
+    () => () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+      }
+    },
+    []
+  );
 
   return (
     <div className="photo-upload-section">
@@ -866,42 +922,68 @@ const PhotoUploadSection = ({
           <div key={index} className="photo-upload-item">
             <label>{photo.label}</label>
 
-            {/* Image Preview */}
-            {capturedPhotos[photo.key] && (
-              <div style={{ marginTop: "10px", position: "relative" }}>
-                <img
-                  src={capturedPhotos[photo.key]}
-                  alt={`Preview for ${photo.label}`}
-                  style={{
-                    width: "150px",
-                    height: "100px",
-                    objectFit: "cover",
-                    borderRadius: "8px",
-                    border: "2px solid #4CAF50",
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => removePhoto(photo.key)}
-                  style={{
-                    position: "absolute",
-                    top: "-5px",
-                    right: "-5px",
-                    backgroundColor: "#f44336",
-                    color: "white",
-                    border: "none",
-                    borderRadius: "50%",
-                    width: "20px",
-                    height: "20px",
-                    cursor: "pointer",
-                    fontSize: "12px",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  ×
-                </button>
+            {/* Image previews — one per photo attached to this slot */}
+            {slotKeys(photo.key, liveMap).length > 0 && (
+              <div
+                style={{
+                  marginTop: "10px",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "10px",
+                }}
+              >
+                {slotKeys(photo.key, liveMap).map((entryKey, i) => (
+                  <div key={entryKey} style={{ position: "relative" }}>
+                    <img
+                      src={previewUrl(liveMap[entryKey])}
+                      alt={`Preview ${i + 1} for ${photo.label}`}
+                      style={{
+                        width: "150px",
+                        height: "100px",
+                        objectFit: "cover",
+                        borderRadius: "8px",
+                        border: "2px solid #4CAF50",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removePhoto(entryKey)}
+                      title="Remove this photo"
+                      style={{
+                        position: "absolute",
+                        top: "-5px",
+                        right: "-5px",
+                        backgroundColor: "#f44336",
+                        color: "white",
+                        border: "none",
+                        borderRadius: "50%",
+                        width: "20px",
+                        height: "20px",
+                        cursor: "pointer",
+                        fontSize: "12px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      ×
+                    </button>
+                    <span
+                      style={{
+                        position: "absolute",
+                        bottom: "4px",
+                        left: "4px",
+                        backgroundColor: "rgba(0,0,0,0.6)",
+                        color: "white",
+                        borderRadius: "4px",
+                        padding: "0 5px",
+                        fontSize: "11px",
+                      }}
+                    >
+                      {i + 1}
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
 
@@ -948,8 +1030,12 @@ const PhotoUploadSection = ({
                 <input
                   type="file"
                   accept="image/*"
-                  multiple={allowMultiple}
-                  onChange={(e) => handleFileSelect(photo.key, e.target.files)}
+                  multiple
+                  onChange={(e) => {
+                    handleFileSelect(photo.key, e.target.files);
+                    // Reset so re-picking the same file fires onChange again.
+                    e.target.value = "";
+                  }}
                   style={{ display: "none" }}
                 />
               </label>
@@ -973,9 +1059,10 @@ const PhotoUploadSection = ({
                     type="file"
                     accept="image/*"
                     multiple
-                    onChange={(e) =>
-                      handleFileSelect(photo.key, e.target.files)
-                    }
+                    onChange={(e) => {
+                      handleFileSelect(photo.key, e.target.files);
+                      e.target.value = "";
+                    }}
                     style={{ display: "none" }}
                   />
                 </label>
@@ -986,12 +1073,195 @@ const PhotoUploadSection = ({
             <input
               type="file"
               accept="image/*"
-              onChange={(e) => handleFileSelect(photo.key, e.target.files)}
+              multiple
+              onChange={(e) => {
+                handleFileSelect(photo.key, e.target.files);
+                e.target.value = "";
+              }}
               style={{ marginTop: "10px", width: "100%" }}
             />
           </div>
         ))}
       </div>
+    </div>
+  );
+};
+
+// ─── Inline Status-cell upload controls (Unloading Checklist) ────────────────
+// Some checklist rows ARE the photo (e.g. "After unloading photos"), so their
+// Status cell used to show a dead "—" while the actual upload sat in the
+// "Photographs to be added" block at the bottom of the form. These render the
+// upload inline against the SAME photo key as that block, reading and writing
+// the parent's formData.photos — so attaching in either place shows in both.
+
+const InlinePhotoCell = ({ photoKey, photos = {}, onPhotoChange }) => {
+  const previewUrl = usePreviewUrl();
+  const keys = slotKeys(photoKey, photos);
+
+  const handlePick = (files) => {
+    const picked = Array.from(files || []).filter(Boolean);
+    const taken = { ...photos };
+    picked.forEach((file) => {
+      const key = nextSlotKey(photoKey, taken);
+      taken[key] = file;
+      onPhotoChange(key, file);
+    });
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+      <label
+        style={{
+          padding: "6px 10px",
+          backgroundColor: "#FF9800",
+          color: "white",
+          borderRadius: "4px",
+          cursor: "pointer",
+          fontSize: "12px",
+          textAlign: "center",
+          whiteSpace: "nowrap",
+        }}
+      >
+        🖼️ Upload Photos
+        <input
+          type="file"
+          accept="image/*"
+          multiple
+          onChange={(e) => {
+            handlePick(e.target.files);
+            e.target.value = "";
+          }}
+          style={{ display: "none" }}
+        />
+      </label>
+
+      {keys.length > 0 && (
+        <>
+          <span style={{ fontSize: "11px", color: "#4CAF50", fontWeight: 600 }}>
+            {keys.length} photo{keys.length > 1 ? "s" : ""} attached
+          </span>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
+            {keys.map((entryKey, i) => (
+              <div key={entryKey} style={{ position: "relative" }}>
+                <img
+                  src={previewUrl(photos[entryKey])}
+                  alt={`Attached ${i + 1}`}
+                  style={{
+                    width: "48px",
+                    height: "36px",
+                    objectFit: "cover",
+                    borderRadius: "4px",
+                    border: "1px solid #4CAF50",
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => onPhotoChange(entryKey, null)}
+                  title="Remove this photo"
+                  style={{
+                    position: "absolute",
+                    top: "-6px",
+                    right: "-6px",
+                    backgroundColor: "#f44336",
+                    color: "white",
+                    border: "none",
+                    borderRadius: "50%",
+                    width: "16px",
+                    height: "16px",
+                    cursor: "pointer",
+                    fontSize: "10px",
+                    lineHeight: "16px",
+                    padding: 0,
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
+// PDF attachments never go through the photos map — photoEmbedder would turn a
+// non-image into a broken data:image URI. setTableData routes them to a
+// separate `documents` map by file extension.
+const InlineDocumentCell = ({ docKey, documents = {}, onDocumentChange }) => {
+  const value = documents[docKey];
+  const fileName =
+    value instanceof File
+      ? value.name
+      : typeof value === "string" && value
+      ? decodeURIComponent(value.split("/").pop())
+      : "";
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+      <label
+        style={{
+          padding: "6px 10px",
+          backgroundColor: "#607D8B",
+          color: "white",
+          borderRadius: "4px",
+          cursor: "pointer",
+          fontSize: "12px",
+          textAlign: "center",
+          whiteSpace: "nowrap",
+        }}
+      >
+        📄 Upload PDF
+        <input
+          type="file"
+          accept="application/pdf"
+          onChange={(e) => {
+            const file = e.target.files && e.target.files[0];
+            if (file) onDocumentChange(docKey, file);
+            e.target.value = "";
+          }}
+          style={{ display: "none" }}
+        />
+      </label>
+
+      {fileName && (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            fontSize: "11px",
+          }}
+        >
+          {typeof value === "string" ? (
+            <a href={value} target="_blank" rel="noreferrer" style={{ wordBreak: "break-all" }}>
+              {fileName}
+            </a>
+          ) : (
+            <span style={{ wordBreak: "break-all" }}>{fileName}</span>
+          )}
+          <button
+            type="button"
+            onClick={() => onDocumentChange(docKey, null)}
+            title="Remove this document"
+            style={{
+              backgroundColor: "#f44336",
+              color: "white",
+              border: "none",
+              borderRadius: "50%",
+              width: "16px",
+              height: "16px",
+              cursor: "pointer",
+              fontSize: "10px",
+              lineHeight: "16px",
+              padding: 0,
+              flexShrink: 0,
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 };
@@ -8679,6 +8949,10 @@ function SiteConditionUnloadingForm({
   isLastFormOfStage,
   companyName,
   projectName,
+  // Stage 0 is shared by all three departments. Without this the form always
+  // reloaded from Auto's collection, so Traction/VConnect saved correctly but
+  // never showed the data back.
+  apiEndpoint = "autoData",
 }) {
   const emptyRow = { status: "", remarks: "", date: "", checkedBy: "" };
   const [formData, setFormData] = useState({
@@ -8703,7 +8977,7 @@ function SiteConditionUnloadingForm({
     const fetchFormData = async () => {
       try {
         const response = await axios.post(
-          `${BACKEND_API_BASE_URL}/api/autoData/getTable`,
+          `${BACKEND_API_BASE_URL}/api/${apiEndpoint}/getTable`,
           { companyName, projectName, stage: 0, formNumber: 1 }
         );
         if (response.data?.data) setFormData(response.data.data);
@@ -8712,7 +8986,7 @@ function SiteConditionUnloadingForm({
       }
     };
     fetchFormData();
-  }, [projectName, companyName]);
+  }, [projectName, companyName, apiEndpoint]);
 
   const updateRow = (rowKey, field, value) => {
     setFormData((prev) => ({
@@ -8913,6 +9187,7 @@ function MainTankChecklistForm({
   isLastFormOfStage,
   companyName,
   projectName,
+  apiEndpoint = "autoData",
 }) {
   const emptyRow = { status: "", remarks: "", date: "", checkedBy: "" };
   const [formData, setFormData] = useState({
@@ -8934,6 +9209,7 @@ function MainTankChecklistForm({
     representativeSignature: "",
     representativeSignatureDate: "",
     photos: {},
+    documents: {},
     ...initialData,
   });
 
@@ -8941,7 +9217,7 @@ function MainTankChecklistForm({
     const fetchFormData = async () => {
       try {
         const response = await axios.post(
-          `${BACKEND_API_BASE_URL}/api/autoData/getTable`,
+          `${BACKEND_API_BASE_URL}/api/${apiEndpoint}/getTable`,
           { companyName, projectName, stage: 0, formNumber: 2 }
         );
         if (response.data?.data) setFormData(response.data.data);
@@ -8950,7 +9226,7 @@ function MainTankChecklistForm({
       }
     };
     fetchFormData();
-  }, [projectName, companyName]);
+  }, [projectName, companyName, apiEndpoint]);
 
   const updateRow = (rowKey, field, value) => {
     setFormData((prev) => ({
@@ -8963,12 +9239,18 @@ function MainTankChecklistForm({
     setFormData((prev) => ({ ...prev, photos: { ...prev.photos, [key]: file } }));
   };
 
+  const handleDocumentChange = (key, file) => {
+    setFormData((prev) => ({ ...prev, documents: { ...prev.documents, [key]: file } }));
+  };
+
   const handleSubmit = (e) => {
     e.preventDefault();
     onSubmit(formData);
   };
 
-  // Rows: label, rowKey, statusType: "select" | "date" | "text"
+  // Rows: label, rowKey, statusType: "select" | "date" | "text" | "photo"
+  // "photo" rows ARE the evidence, so their Status cell holds the upload for
+  // the matching photoKey — the same key the bottom photo block writes to.
   const checklistRows = [
     { srNo: 1, label: "Entry to TSS/SP/SSP/SS", rowKey: "entryToTSS", statusType: "select" },
     { srNo: 2, label: "Trailer Movement suitable or not", rowKey: "trailerMovement", statusType: "select" },
@@ -8979,10 +9261,12 @@ function MainTankChecklistForm({
     { srNo: 7, label: "Aesthetic / Any Remarks", rowKey: "aestheticRemarks", statusType: "text" },
     { srNo: 8, label: "Wheel Locking", rowKey: "wheelLocking", statusType: "select" },
     { srNo: 9, label: "All Seal Checks", rowKey: "allSealChecks", statusType: "select" },
-    { srNo: 10, label: "After unloading photos", rowKey: "afterUnloadingPhotos", statusType: "none" },
+    { srNo: 10, label: "After unloading photos", rowKey: "afterUnloadingPhotos", statusType: "photo", photoKey: "afterUnloadingPhoto" },
     { srNo: 11, label: "TOG Level Check as per dispatch", rowKey: "togLevelCheck", statusType: "select" },
-    { srNo: 12, label: "After All check TRS Covering photo", rowKey: "trsCoveringPhoto", statusType: "none" },
-    { srNo: 13, label: "Sign and Stamp Copy of all documents as per dispatch", rowKey: "signAndStampCopy", statusType: "select" },
+    // The row key and the photo key happen to be the same string here; they live
+    // in different namespaces (formData.trsCoveringPhoto vs formData.photos).
+    { srNo: 12, label: "After All check TRS Covering photo", rowKey: "trsCoveringPhoto", statusType: "photo", photoKey: "trsCoveringPhoto" },
+    { srNo: 13, label: "Sign and Stamp Copy of all documents as per dispatch", rowKey: "signAndStampCopy", statusType: "select", docKey: "signAndStampPdf" },
   ];
 
   const photoRequirements = [
@@ -8996,11 +9280,20 @@ function MainTankChecklistForm({
     const val = (formData[row.rowKey] || {}).status || "";
     if (row.statusType === "select") {
       return (
-        <select value={val} onChange={(e) => updateRow(row.rowKey, "status", e.target.value)}>
-          {UNLOADING_STATUS_OPTIONS.map((o) => (
-            <option key={o} value={o}>{o || "Select"}</option>
-          ))}
-        </select>
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          <select value={val} onChange={(e) => updateRow(row.rowKey, "status", e.target.value)}>
+            {UNLOADING_STATUS_OPTIONS.map((o) => (
+              <option key={o} value={o}>{o || "Select"}</option>
+            ))}
+          </select>
+          {row.docKey && (
+            <InlineDocumentCell
+              docKey={row.docKey}
+              documents={formData.documents}
+              onDocumentChange={handleDocumentChange}
+            />
+          )}
+        </div>
       );
     }
     if (row.statusType === "date") {
@@ -9019,6 +9312,15 @@ function MainTankChecklistForm({
           placeholder="Mention in details"
           value={val}
           onChange={(e) => updateRow(row.rowKey, "status", e.target.value)}
+        />
+      );
+    }
+    if (row.statusType === "photo") {
+      return (
+        <InlinePhotoCell
+          photoKey={row.photoKey}
+          photos={formData.photos}
+          onPhotoChange={handlePhotoChange}
         />
       );
     }
@@ -9142,6 +9444,7 @@ function AccessoriesCheckingForm({
   isLastFormOfStage,
   companyName,
   projectName,
+  apiEndpoint = "autoData",
 }) {
   const emptyRow = { status: "", remarks: "", date: "", checkedBy: "" };
 
@@ -9179,7 +9482,7 @@ function AccessoriesCheckingForm({
     const fetchFormData = async () => {
       try {
         const response = await axios.post(
-          `${BACKEND_API_BASE_URL}/api/autoData/getTable`,
+          `${BACKEND_API_BASE_URL}/api/${apiEndpoint}/getTable`,
           { companyName, projectName, stage: 0, formNumber: 3 }
         );
         if (response.data?.data) {
@@ -9207,7 +9510,7 @@ function AccessoriesCheckingForm({
       }
     };
     fetchFormData();
-  }, [projectName, companyName]);
+  }, [projectName, companyName, apiEndpoint]);
 
   const updateRow = (rowKey, field, value) => {
     setFormData((prev) => ({
@@ -9236,7 +9539,9 @@ function AccessoriesCheckingForm({
   const checklistRows = [
     { srNo: 1, label: "Accessories unloading point", rowKey: "accessoriesUnloadingPoint", statusType: "select" },
     { srNo: 2, label: "Date of Unloading", rowKey: "dateOfUnloading", statusType: "date" },
-    { srNo: 3, label: "Storage Photos", rowKey: "storagePhotos", statusType: "none" },
+    // This row IS the evidence — its Status cell holds the upload for the same
+    // photo key the bottom photo block writes to.
+    { srNo: 3, label: "Storage Photos", rowKey: "storagePhotos", statusType: "photo", photoKey: "storagePhoto" },
   ];
 
   const photoRequirements = [
@@ -9281,6 +9586,12 @@ function AccessoriesCheckingForm({
                     type="date"
                     value={(formData[row.rowKey] || {}).status || ""}
                     onChange={(e) => updateRow(row.rowKey, "status", e.target.value)}
+                  />
+                ) : row.statusType === "photo" ? (
+                  <InlinePhotoCell
+                    photoKey={row.photoKey}
+                    photos={formData.photos}
+                    onPhotoChange={handlePhotoChange}
                   />
                 ) : (
                   <span>—</span>
@@ -9453,4 +9764,4 @@ function AccessoriesCheckingForm({
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default FormStage;
-export { SiteConditionUnloadingForm, MainTankChecklistForm, AccessoriesCheckingForm };
+export { SiteConditionUnloadingForm, MainTankChecklistForm, AccessoriesCheckingForm, keptFiles };

@@ -52,6 +52,10 @@ const Stage0Form2SubSchema = new mongoose.Schema(
     representativeSignature:    { type: String, trim: true, default: "" },
     representativeSignatureDate:{ type: String, trim: true, default: "" },
     photos: { type: Map, of: String, default: {} },
+    // Non-image attachments (the signed/stamped dispatch PDF on row 13). Kept
+    // out of `photos` because photoEmbedder would render a PDF as a broken
+    // data:image URI — see utils/formFileFields.js.
+    documents: { type: Map, of: String, default: {} },
   },
   { _id: false }
 );
