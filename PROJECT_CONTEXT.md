@@ -102,7 +102,7 @@ The app manages 3 types of transformers, each with their own set of forms organi
 - **Controller:** `backend/controller/autoDataController.js`
 - **Model:** `backend/model/AutoTransformer.js`
 - **Company routes:** `/api/autocompany/`
-- **Stages:** 6 stages with multiple forms each
+- **Stages:** **Stage 0–6** (6 numbered stages plus the Stage 0 Unloading Checklist — see Section 20)
   - Stage 1: Transformer Details, Accessories, Safety Checklist, Bushing Test, IR Values
   - Stage 2: Oil Filtration, IR Values
   - Stage 3: Pressure Test, Filtration Records
@@ -116,6 +116,7 @@ The app manages 3 types of transformers, each with their own set of forms organi
 - **Controller:** `backend/controller/tractionDataController.js`
 - **Model:** `backend/model/Traction.js`
 - **Company routes:** `/api/tractioncompany/`
+- **Stages:** **Stage 0–7** (7 numbered stages plus the Stage 0 Unloading Checklist)
 
 ### 4.3 V Connect 63 MVA Transformer
 - **Frontend:** `frontend/src/components/VConnected63MVATransformerForms.js`
@@ -221,6 +222,10 @@ GET  /api/health
 
 All previously known V Connect 63 MVA bugs have been resolved. See Section 15 for the current V Connect architecture.
 
+**For the current list of known-but-unfixed issues, see `CLAUDE.md` §10.** It is kept up to date and
+covers the rename/orphaning class of bug, the missing compound index, the tracked `.env`, and the
+dead code awaiting removal. Section 21 below records the Dec 2026 data-visibility incident in full.
+
 ---
 
 ## 9. Deployment Workflow
@@ -290,6 +295,12 @@ NODE_TLS_REJECT_UNAUTHORIZED=0
 ```
 
 > **Why `PUPPETEER_SKIP_DOWNLOAD=true`:** The VPS has SSL certificate chain issues that prevent Puppeteer from downloading Chrome during `npm install`. The fix is to skip the download and point Puppeteer at the system Chrome (`/usr/bin/google-chrome-stable`). Make sure `google-chrome-stable` is installed on any new VPS: `apt-get install -y google-chrome-stable`.
+
+> ⚠️ **`backend/.env` IS tracked in git** (verified Dec 2026) — unlike the VoltTrack `.env` noted
+> below. It therefore has `MONGO_URL` and `JWT_SECRET` in the repo history. Rotate `JWT_SECRET`, then
+> `git rm --cached backend/.env` and add it to `.gitignore`. Until then, **always use a fast-forward
+> `git pull` on the VPS** so the production values aren't overwritten; it legitimately shows as
+> locally modified there.
 
 ### VoltTrack Backend (`/var/www/volttrack-api/testing/.env`)
 ```
@@ -388,7 +399,13 @@ Each department has two MongoDB collections:
 | 6 | 3 | Pre-Commissioning Checklist, Transformer Protection & Accessories, Final Checklist |
 | 7 | 1 | Work Completion Report |
 
-**Traction Transformer** follows the same 6-stage pattern with its own form set.
+**Traction Transformer** has **7 stages** (not 6 — verified Dec 2026 against `Traction.js` and the
+`stageNumber !== 7` completion check in `TractionCompanyController.js:232`), with its own form set.
+
+> **All three departments also have a Stage 0** (Unloading Checklist) and new projects in every
+> department start there — `ETCAdminPanel.js:1807`. So the real ranges are **Auto 0–6**, **Traction
+> 0–7**, **V Connect 0–7**. Section 20 below describes Stage 0; it was introduced for Auto first and
+> later extended to Traction and V Connect.
 
 ---
 
@@ -1055,6 +1072,8 @@ const pctDate = observationData.pct_tested_date || observationData.pct_tested_at
 | 02 Sep 2026 | Akshay | Deployed latest `vp-testing` backend changes (git pull + npm install + pm2 restart volttrack-api). |
 | 02 Sep 2026 | Akshay | Added **Stage 0 (Unloading Checklist)** for Auto Transformer. New projects now start at Stage 0 before Stage 1. See Section 20. |
 | 02 Sep 2026 | Akshay | Fixed stage=0 falsy bug in `autoDataController.js` and `autoCompanyController.js` — `!stage` evaluates to `true` when `stage===0` in JavaScript. Changed all checks to `stage == null`. |
+| 21 Dec 2026 | Mayur manapure | Renamed project `Churhat V/M1087` → `V/M1087 Churhat` (company `WCR jabalpur `). The rename silently orphaned the project's saved form data — see Section 21. |
+| 24 Dec 2026 | Akshay | **Incident resolved.** Restored visibility of `V/M1087 Churhat` (20 forms, 7 stages, 23 photos — nothing had been deleted) and fixed the underlying rename bug in all 3 departments. Commits `c9a0b40`, `38f3ed4`. See Section 21. |
 
 ---
 
@@ -1116,3 +1135,73 @@ This applies to all backend controllers that receive `stage` from the request bo
 - Backend: `git pull` + `pm2 restart vishwaspower-backend` (no npm install needed)
 - Frontend: `git pull` + `npm run build` in `/var/www/vishwaspower/frontend/`
 - No MongoDB migration needed — existing data is unaffected
+
+---
+
+## 21. Incident — Rename Orphaned a Project's Form Data (Dec 2026)
+
+> **Customer impact:** a project's 20 saved forms appeared blank for 3 days. **No data was ever
+> deleted.** Resolved 24 Dec 2026.
+
+### 21.1 What the customer saw
+
+On 21 Dec 2026, `V/M1087 Churhat` (company `WCR jabalpur`, Auto Transformer) was renamed from
+`Churhat V/M1087`. From then on, clicking **View Forms** showed completely empty forms. The customer
+reasonably concluded their data had been deleted.
+
+It had not. The data document was intact the whole time — 7 stages, 20 forms, 23 photo paths,
+`createdAt` 15 Dec 2026. It was simply **unreachable**, because the rename updated the project list
+but not the data document, breaking the `{companyName, projectName}` join described in `CLAUDE.md` §5.
+
+### 21.2 Root cause
+
+`editProjectName` matched the data document with an anchored regex built from the **raw** company
+name:
+
+```js
+companyName: { $regex: new RegExp(`^${companyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+```
+
+The stored company name was `"WCR jabalpur "` — **with a trailing space**, because the company schema
+has no `trim: true` while the data schema does.
+
+**Mongoose applies schema setters (including `trim`) to string query filters, but not to a `RegExp`
+object** — a RegExp is an object, so the setter never runs. The pattern became `/^WCR jabalpur $/i`,
+which cannot match the trimmed stored value `"WCR jabalpur"`. `updateMany` matched **0** documents,
+the result was never checked, and the endpoint still returned success.
+
+Two failures compounded: a matcher that couldn't match, and a write whose result nobody inspected.
+
+### 21.3 Why it looked like deletion rather than an error
+
+`getCompleteTable` does an exact `findOne` and correctly returns 404. But the frontend's
+`handleViewSubmittedForms` catches that and calls `getDefaultEmptyFormData()` — so a recoverable
+"not found" renders identically to "all your data is gone". This silent fallback is still present and
+is listed in `CLAUDE.md` §10.
+
+### 21.4 The fix
+
+New shared module **`backend/utils/projectNameLink.js`** — written once rather than triplicated —
+exporting `nameFilter`, `renameProjectInData`, `renameCompanyInData`. Wired into `editProjectName`
+and `editCompanyName` in all three company controllers:
+
+1. Matchers are built from the **trimmed** name, so stray whitespace can't cause a miss.
+2. The **data document is renamed first, then the list.** If the data rename fails, both stay on the
+   old name and remain readable — rather than stranding the list on a name the data doesn't have.
+3. A rename that only half-applies returns **500 and rolls back** instead of reporting success.
+
+**Regression test:** `backend/scripts/testRenameLink.js` reproduces the exact incident shape,
+trailing space included, against an isolated throwaway database with a hard guard against the live
+DB. 11/11 pass on the fix; run against the pre-fix commit it fails 4 assertions, reproducing the
+outage precisely (endpoint 200, list renamed, data unreachable) — so it genuinely guards the bug.
+
+### 21.5 Lessons worth keeping
+
+- **Never build a name matcher from an untrimmed value.** See `CLAUDE.md` §6.
+- **Always check `modifiedCount`.** A silent zero-match write is how this survived code review.
+- **Verify through the API, not the database.** The document looked perfect in mongosh.
+- **Falsify your own first hypothesis.** The initial audit flagged 36 broken projects; matching on
+  trimmed names showed the real figure was **2**. Reporting the first number would have sent the team
+  chasing 34 non-bugs.
+- **Don't "fix" this by adding `trim: true` to the company schemas** — see the warning in
+  `CLAUDE.md` §6 and the header of `projectNameLink.js`. Without a backfill it breaks 15 companies.
