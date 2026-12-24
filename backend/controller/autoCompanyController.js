@@ -4,6 +4,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import AutoTransformerCompany from "../model/AutoTransformerCompany.js";
 import AutoTransformer from "../model/AutoTransformer.js";
+import { renameProjectInData, renameCompanyInData } from "../utils/projectNameLink.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -411,37 +412,77 @@ export const editProjectName = async (req, res) => {
       });
     }
 
+    // Rename the DATA document FIRST, then the list.
+    //
+    // Order matters and must not be swapped back. If the data rename fails we
+    // return before touching the list, so both sides keep the OLD name and the
+    // project stays readable. Renaming the list first (what this code used to
+    // do) means a failure here leaves the list pointing at a name no data
+    // document carries — the forms become unreachable and the UI renders blank,
+    // which is indistinguishable from deleted data to the customer.
+    // See utils/projectNameLink.js for the full incident note.
+    let dataRename;
+    try {
+      dataRename = await renameProjectInData(
+        AutoTransformer,
+        companyName,
+        oldProjectName,
+        newProjectName
+      );
+    } catch (autoTransformerError) {
+      console.error("Error renaming AutoTransformer data:", autoTransformerError.message);
+      return res.status(500).json({
+        message: `Could not rename the saved form data for '${oldProjectName}'. The project was NOT renamed, so its data is unchanged and still accessible.`,
+      });
+    }
+
+    // A project whose forms were never saved has no data document, so
+    // existed === 0 is fine. What is never acceptable is finding data and
+    // failing to move all of it.
+    if (dataRename.existed > 0 && dataRename.renamed !== dataRename.existed) {
+      console.error(
+        `Partial rename for '${oldProjectName}': matched ${dataRename.existed}, updated ${dataRename.renamed}`
+      );
+      return res.status(500).json({
+        message: `Could not rename the saved form data for '${oldProjectName}'. The project was NOT renamed, so its data is unchanged and still accessible.`,
+      });
+    }
+
     // Update the project name in the company's projects array
     const { userName: renameUserName } = req.body;
     const updatedCompany = await AutoTransformerCompany.findOneAndUpdate(
-      { 
+      {
         companyName: companyName,
-        "companyProjects.name": oldProjectName 
+        "companyProjects.name": oldProjectName
       },
-      { 
-        $set: { 
+      {
+        $set: {
           "companyProjects.$.name": newProjectName,
           "companyProjects.$.lastEventUser": renameUserName || "",
           "companyProjects.$.lastEventAction": "Project Renamed",
           "companyProjects.$.lastEventTimestamp": new Date(),
-          updatedAt: Date.now() 
-        } 
+          updatedAt: Date.now()
+        }
       },
       { new: true }
     );
 
-    // Also update the project name in AutoTransformer collection if it exists
-    try {
-      await AutoTransformer.updateMany(
-        { 
-          companyName: { $regex: new RegExp(`^${companyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
-          projectName: { $regex: new RegExp(`^${oldProjectName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
-        },
-        { $set: { projectName: newProjectName } }
-      );
-    } catch (autoTransformerError) {
-      console.error("Error updating AutoTransformer collection:", autoTransformerError.message);
-      // Don't fail the entire operation if AutoTransformer update fails
+    // The list update is the second half of the pair. If it did not apply, put
+    // the data name back so the two sides stay consistent.
+    if (!updatedCompany) {
+      if (dataRename.renamed > 0) {
+        await renameProjectInData(
+          AutoTransformer,
+          companyName,
+          newProjectName,
+          oldProjectName
+        ).catch((revertError) =>
+          console.error("Revert of data rename failed:", revertError.message)
+        );
+      }
+      return res.status(500).json({
+        message: `Could not update the project list for '${oldProjectName}'. The rename was rolled back; the project is unchanged.`,
+      });
     }
 
     res.status(200).json({
@@ -482,27 +523,49 @@ export const editCompanyName = async (req, res) => {
       });
     }
 
+    // Rename the DATA documents FIRST — same ordering rule as editProjectName,
+    // and it matters more here: a company rename that misses orphans EVERY
+    // project under that company at once, not just one.
+    let dataRename;
+    try {
+      dataRename = await renameCompanyInData(AutoTransformer, oldCompanyName, newCompanyName);
+    } catch (autoTransformerError) {
+      console.error("Error renaming AutoTransformer data:", autoTransformerError.message);
+      return res.status(500).json({
+        message: `Could not rename the saved form data for '${oldCompanyName}'. The company was NOT renamed, so its projects are unchanged and still accessible.`,
+      });
+    }
+
+    if (dataRename.existed > 0 && dataRename.renamed !== dataRename.existed) {
+      console.error(
+        `Partial rename for company '${oldCompanyName}': matched ${dataRename.existed}, updated ${dataRename.renamed}`
+      );
+      return res.status(500).json({
+        message: `Could not rename the saved form data for '${oldCompanyName}'. The company was NOT renamed, so its projects are unchanged and still accessible.`,
+      });
+    }
+
     // Update the company name
     const updatedCompany = await AutoTransformerCompany.findOneAndUpdate(
       { companyName: oldCompanyName },
-      { 
-        $set: { 
+      {
+        $set: {
           companyName: newCompanyName,
-          updatedAt: Date.now() 
-        } 
+          updatedAt: Date.now()
+        }
       },
       { new: true }
     );
 
-    // Also update the company name in AutoTransformer collection if any projects exist
-    try {
-      await AutoTransformer.updateMany(
-        { companyName: { $regex: new RegExp(`^${oldCompanyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') } },
-        { $set: { companyName: newCompanyName } }
-      );
-    } catch (autoTransformerError) {
-      console.error("Error updating AutoTransformer collection:", autoTransformerError.message);
-      // Don't fail the entire operation if AutoTransformer update fails
+    if (!updatedCompany) {
+      if (dataRename.renamed > 0) {
+        await renameCompanyInData(AutoTransformer, newCompanyName, oldCompanyName).catch(
+          (revertError) => console.error("Revert of data rename failed:", revertError.message)
+        );
+      }
+      return res.status(500).json({
+        message: `Could not update the company list for '${oldCompanyName}'. The rename was rolled back; the company is unchanged.`,
+      });
     }
 
     res.status(200).json({
