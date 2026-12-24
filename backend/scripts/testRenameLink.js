@@ -67,14 +67,14 @@ async function seed(companyName, projectName) {
   await AutoTransformer.create({
     companyName,
     projectName,
-    autoTransformerData: { stage1: { form1: { status: "SENTINEL-DATA" } } },
+    autoTransformerData: { stage1: { form1: { srNo: "SENTINEL-DATA" } } },
   });
 }
 
 /** Can the app still find the forms using the name the list shows? */
 async function readableAs(companyName, projectName) {
   const doc = await AutoTransformer.findOne({ projectName, companyName }).lean();
-  return doc?.autoTransformerData?.stage1?.form1?.status ?? null;
+  return doc?.autoTransformerData?.stage1?.form1?.srNo ?? null;
 }
 
 async function main() {
