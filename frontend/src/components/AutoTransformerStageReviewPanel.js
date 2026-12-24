@@ -2,25 +2,176 @@ import React from 'react';
 import { BACKEND_API_BASE_URL, BACKEND_IMG_API_BASE_URL } from './constant';
 
 // ─── STAGE 0 — Unloading Checklist Review ────────────────────────────────────
+//
+// These read-only views deliberately carry NO inline border/padding/background
+// on <th>/<td>. The `.form-table` class in form-styles.css already supplies the
+// blue gradient header, zebra striping and cell padding that the engineer sees
+// while FILLING the form (FormStage.js), so leaving the styling to the class is
+// what keeps the review page looking like the fill page.
+//
+// Previously every <th> carried `background: "#f3f4f6"` inline. Inline styles
+// beat class rules, so that overrode the gradient — but NOT the `color: white`
+// from the same rule, leaving white text on light grey: the "greyed out title"
+// the customer reported. Do not reintroduce a per-cell background here.
 
-const UNLOADING_STATUS_OPTIONS_REVIEW = ["", "OK", "Not OK", "NA"];
+/**
+ * Turn a stored file key into a human label, including the `_2`/`_3` suffixes a
+ * multi-photo slot uses: `trsCoveringPhoto_2` -> "Trs Covering Photo 2".
+ */
+const prettyFileLabel = (key) =>
+  String(key)
+    .replace(/_(\d+)$/, " $1")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/^./, (c) => c.toUpperCase());
+
+/**
+ * Stored paths are relative (`uploads/...`); GET responses usually pre-pend the
+ * origin. Handle both, plus data URIs and legacy Cloudinary values.
+ */
+const resolveFileUrl = (url) => {
+  if (typeof url !== "string" || !url) return null;
+  if (url.startsWith("data:") || url.startsWith("http")) return url;
+  if (url.includes("cloudinary.com") || url.startsWith("v1")) return `${BACKEND_IMG_API_BASE_URL}${url}`;
+  return url.startsWith("/") ? `${BACKEND_API_BASE_URL}${url}` : `${BACKEND_API_BASE_URL}/${url}`;
+};
+
+/** Flatten a photos/documents map to a render list. Values may be a path or an array of paths. */
+const fileEntries = (map) => {
+  if (!map || typeof map !== "object") return [];
+  const out = [];
+  Object.entries(map).forEach(([key, value]) => {
+    (Array.isArray(value) ? value : [value]).forEach((item, i) => {
+      const url = resolveFileUrl(item);
+      if (url) out.push({ id: `${key}-${i}`, label: prettyFileLabel(key), url });
+    });
+  });
+  return out;
+};
+
+/**
+ * Read-only photo + document block for a Stage 0 form.
+ *
+ * Stage 0 was the only review renderer with no photo output at all, which is
+ * why uploads showed up in the downloaded PDF but not on screen. Mirrors the
+ * look of the Stage 1-6 photo grids in this file.
+ */
+const Stage0Files = ({ photos, documents }) => {
+  const images = fileEntries(photos);
+  const docs = fileEntries(documents);
+  if (images.length === 0 && docs.length === 0) return null;
+
+  return (
+    <div style={{ marginTop: "20px" }}>
+      {images.length > 0 && (
+        <div className="form-group-preview photo-group" style={{ width: "100%" }}>
+          <label className="form-label-preview">📸 Photographs ({images.length})</label>
+          <div
+            className="photo-display-grid"
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+              gap: "15px",
+              marginTop: "10px",
+            }}
+          >
+            {images.map(({ id, label, url }) => (
+              <div
+                key={id}
+                className="photo-item"
+                style={{
+                  border: "1px solid #e5e7eb",
+                  borderRadius: "8px",
+                  padding: "10px",
+                  backgroundColor: "#f9fafb",
+                }}
+              >
+                <span
+                  className="photo-label"
+                  style={{
+                    display: "block",
+                    fontSize: "0.85rem",
+                    fontWeight: "600",
+                    color: "#374151",
+                    marginBottom: "8px",
+                    textAlign: "center",
+                  }}
+                >
+                  {label}
+                </span>
+                <img
+                  src={url}
+                  alt={label}
+                  className="photo-preview-img"
+                  style={{
+                    width: "100%",
+                    height: "150px",
+                    objectFit: "cover",
+                    borderRadius: "6px",
+                    border: "1px solid #d1d5db",
+                    cursor: "pointer",
+                  }}
+                  onError={(e) => {
+                    e.target.src = "/placeholder.svg";
+                  }}
+                  onClick={() => window.open(url, "_blank")}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {docs.length > 0 && (
+        <div className="form-group-preview" style={{ width: "100%", marginTop: "16px" }}>
+          <label className="form-label-preview">📄 Documents ({docs.length})</label>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", marginTop: "10px" }}>
+            {docs.map(({ id, label, url }) => (
+              <a
+                key={id}
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  padding: "10px 14px",
+                  border: "1px solid #d1d5db",
+                  borderRadius: "8px",
+                  background: "#f9fafb",
+                  color: "#1f2937",
+                  textDecoration: "none",
+                  fontSize: "0.9rem",
+                  fontWeight: "600",
+                }}
+              >
+                📄 {label}
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 
 // Helper: render a single checklist row in read-only mode
-const UnloadingRowReview = ({ label, rowData }) => {
+const UnloadingRowReview = ({ srNo, label, rowData }) => {
   const d = rowData || {};
   return (
     <tr>
-      <td style={{ border: "1px solid #e5e7eb", padding: "8px", fontWeight: "bold" }}>{label}</td>
-      <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+      {srNo !== undefined && <td>{srNo}</td>}
+      <td style={{ textAlign: "left" }}><strong>{label}</strong></td>
+      <td>
         <input type="text" value={d.status || ""} disabled className="form-input disabled preview" />
       </td>
-      <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+      <td>
         <input type="text" value={d.remarks || ""} disabled className="form-input disabled preview" />
       </td>
-      <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+      <td>
         <input type="date" value={d.date || ""} disabled className="form-input disabled preview" />
       </td>
-      <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+      <td>
         <input type="text" value={d.checkedBy || ""} disabled className="form-input disabled preview" />
       </td>
     </tr>
@@ -31,49 +182,55 @@ const UnloadingRowReview = ({ label, rowData }) => {
 const Stage0Form1 = ({ formData }) => (
   <div>
     <h4 style={{ marginBottom: "12px" }}>SITE CONDITION AT TIME OF UNLOADING</h4>
-    <table className="form-table" style={{ width: "100%", borderCollapse: "collapse", marginBottom: "16px" }}>
+    <table className="form-table">
       <tbody>
         <tr>
-          <td style={{ border: "1px solid #e5e7eb", padding: "8px", fontWeight: "bold" }}>VPES Representative</td>
-          <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+          <td style={{ textAlign: "left" }}><strong>VPES Representative</strong></td>
+          <td>
             <input type="text" value={formData.vpesRepresentative || ""} disabled className="form-input disabled preview" />
           </td>
-          <td style={{ border: "1px solid #e5e7eb", padding: "8px", fontWeight: "bold" }}>Date</td>
-          <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+          <td style={{ textAlign: "left" }}><strong>Date</strong></td>
+          <td>
             <input type="date" value={formData.date || ""} disabled className="form-input disabled preview" />
           </td>
         </tr>
         <tr>
-          <td style={{ border: "1px solid #e5e7eb", padding: "8px", fontWeight: "bold" }}>Customer Representative</td>
-          <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+          <td style={{ textAlign: "left" }}><strong>Customer Representative</strong></td>
+          <td>
             <input type="text" value={formData.customerRepresentative || ""} disabled className="form-input disabled preview" />
           </td>
-          <td style={{ border: "1px solid #e5e7eb", padding: "8px", fontWeight: "bold" }}>Contact No.</td>
-          <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+          <td style={{ textAlign: "left" }}><strong>Contact No.</strong></td>
+          <td>
             <input type="text" value={formData.contactNo || ""} disabled className="form-input disabled preview" />
           </td>
         </tr>
       </tbody>
     </table>
     <h5 style={{ marginBottom: "8px" }}>Check Points</h5>
-    <table className="form-table" style={{ width: "100%", borderCollapse: "collapse", marginBottom: "16px" }}>
+    <table className="form-table">
       <thead>
         <tr>
-          <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Check Point</th>
-          <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Status</th>
-          <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Remarks</th>
-          <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Date</th>
-          <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Checked By</th>
+          <th>Sr No</th>
+          <th>Check Point</th>
+          <th>Status</th>
+          <th>Remarks</th>
+          <th>Date</th>
+          <th>Checked By</th>
         </tr>
       </thead>
       <tbody>
-        <UnloadingRowReview label="Route condition" rowData={formData.routeCondition} />
-        <UnloadingRowReview label="Site condition" rowData={formData.siteCondition} />
-        <UnloadingRowReview label="Approach road" rowData={formData.approachRoad} />
-        <UnloadingRowReview label="Boundary wall" rowData={formData.boundaryWall} />
-        <UnloadingRowReview label="Security guard" rowData={formData.securityGuard} />
+        {[
+          { label: "Route condition", key: "routeCondition" },
+          { label: "Site condition", key: "siteCondition" },
+          { label: "Approach road", key: "approachRoad" },
+          { label: "Boundary wall", key: "boundaryWall" },
+          { label: "Security guard", key: "securityGuard" },
+        ].map(({ label, key }, i) => (
+          <UnloadingRowReview key={key} srNo={i + 1} label={label} rowData={formData[key]} />
+        ))}
       </tbody>
     </table>
+    <Stage0Files photos={formData.photos} documents={formData.documents} />
     <div style={{ display: "flex", gap: "40px", marginTop: "16px" }}>
       <div>
         <strong>VPES Signature Date:</strong>{" "}
@@ -107,22 +264,24 @@ const Stage0Form2 = ({ formData }) => {
   return (
     <div>
       <h4 style={{ marginBottom: "12px" }}>MAIN TANK CHECKLIST</h4>
-      <table className="form-table" style={{ width: "100%", borderCollapse: "collapse", marginBottom: "16px" }}>
+      <table className="form-table">
         <thead>
           <tr>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Checklist Item</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Status</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Remarks</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Date</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Checked By</th>
+            <th>Sr No</th>
+            <th>Checklist Item</th>
+            <th>Status</th>
+            <th>Remarks</th>
+            <th>Date</th>
+            <th>Checked By</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ label, key }) => (
-            <UnloadingRowReview key={key} label={label} rowData={formData[key]} />
+          {rows.map(({ label, key }, i) => (
+            <UnloadingRowReview key={key} srNo={i + 1} label={label} rowData={formData[key]} />
           ))}
         </tbody>
       </table>
+      <Stage0Files photos={formData.photos} documents={formData.documents} />
       <div style={{ display: "flex", gap: "40px", marginTop: "16px" }}>
         <div>
           <strong>VPES Signature Date:</strong>{" "}
@@ -139,64 +298,60 @@ const Stage0Form2 = ({ formData }) => {
 
 // Stage 0 Form 3: Protocol for Accessories Checking
 const Stage0Form3 = ({ formData }) => {
-  const FIXED_ACCESSORIES = [
-    "TR Wheels", "HV Bushings", "LV Bushings", "Neutral Bushings",
-    "Turrets", "Radiators", "Conservator", "Conservator Frame",
-    "Pipelines/RFBD", "Fan Frame", "Fan Frame Support", "Accessories Boxes",
-  ];
   const inventory = formData.accessoriesInventory || [];
   return (
     <div>
       <h4 style={{ marginBottom: "12px" }}>PROTOCOL FOR ACCESSORIES CHECKING</h4>
-      <table className="form-table" style={{ width: "100%", borderCollapse: "collapse", marginBottom: "16px" }}>
+      <table className="form-table">
         <thead>
           <tr>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Checklist Item</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Status</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Remarks</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Date</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Checked By</th>
+            <th>Sr No</th>
+            <th>Checklist Item</th>
+            <th>Status</th>
+            <th>Remarks</th>
+            <th>Date</th>
+            <th>Checked By</th>
           </tr>
         </thead>
         <tbody>
-          <UnloadingRowReview label="Accessories unloading point" rowData={formData.accessoriesUnloadingPoint} />
-          <UnloadingRowReview label="Date of Unloading" rowData={formData.dateOfUnloading} />
-          <UnloadingRowReview label="Storage Photos" rowData={formData.storagePhotos} />
+          <UnloadingRowReview srNo={1} label="Accessories unloading point" rowData={formData.accessoriesUnloadingPoint} />
+          <UnloadingRowReview srNo={2} label="Date of Unloading" rowData={formData.dateOfUnloading} />
+          <UnloadingRowReview srNo={3} label="Storage Photos" rowData={formData.storagePhotos} />
         </tbody>
       </table>
       <h5 style={{ marginBottom: "8px" }}>Accessories Inventory</h5>
-      <table className="form-table" style={{ width: "100%", borderCollapse: "collapse", marginBottom: "16px" }}>
+      <table className="form-table">
         <thead>
           <tr>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>No</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Packing Case No.</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Material Description</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Qty as per Challan</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Qty as Received</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Date</th>
-            <th style={{ border: "1px solid #e5e7eb", padding: "8px", background: "#f3f4f6" }}>Checked By</th>
+            <th>No</th>
+            <th>Packing Case No.</th>
+            <th>Material Description</th>
+            <th>Qty as per Challan</th>
+            <th>Qty as Received</th>
+            <th>Date</th>
+            <th>Checked By</th>
           </tr>
         </thead>
         <tbody>
           {inventory.map((row, i) => (
             <tr key={i}>
-              <td style={{ border: "1px solid #e5e7eb", padding: "8px", textAlign: "center" }}>{i + 1}</td>
-              <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+              <td>{i + 1}</td>
+              <td>
                 <input type="text" value={row.packingCaseNumber || ""} disabled className="form-input disabled preview" />
               </td>
-              <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+              <td style={{ textAlign: "left" }}>
                 <strong>{row.materialDescription || ""}</strong>
               </td>
-              <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+              <td>
                 <input type="text" value={row.qtyAsPerChallan || ""} disabled className="form-input disabled preview" />
               </td>
-              <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+              <td>
                 <input type="text" value={row.qtyAsReceived || ""} disabled className="form-input disabled preview" />
               </td>
-              <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+              <td>
                 <input type="date" value={row.date || ""} disabled className="form-input disabled preview" />
               </td>
-              <td style={{ border: "1px solid #e5e7eb", padding: "8px" }}>
+              <td>
                 <input type="text" value={row.checkedBy || ""} disabled className="form-input disabled preview" />
               </td>
             </tr>
@@ -209,6 +364,7 @@ const Stage0Form3 = ({ formData }) => {
           <p style={{ marginTop: "4px", padding: "8px", background: "#f9fafb", borderRadius: "4px" }}>{formData.remark}</p>
         </div>
       )}
+      <Stage0Files photos={formData.photos} documents={formData.documents} />
       <div style={{ display: "flex", gap: "40px", marginTop: "16px" }}>
         <div>
           <strong>VPES Signature Date:</strong>{" "}
